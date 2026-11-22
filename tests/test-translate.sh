@@ -188,6 +188,105 @@ eq "multi-paragraph input is chunked and reassembled" "$long" "$out"
 out="$(printf '长%.0s' {1..20} | TRANSLATE_MAX_BYTES=10 TRANSLATE_BACKEND=passthru TRANSLATE_FORCE=1 run_in)"
 has_prefix "single block over the limit fails" "$out" "TRANSLATE_FAILED"
 
+echo "== statistics =="
+
+export TRANSLATE_CACHE_DIR="$TMP/cache-stats"
+STATS="$TMP/stats.tsv"
+printf '统计测试文本' | TRANSLATE_STATS=1 TRANSLATE_STATS_FILE="$STATS" TRANSLATE_BACKEND=passthru TRANSLATE_FORCE=1 run_in >/dev/null
+printf '统计测试文本' | TRANSLATE_STATS=1 TRANSLATE_STATS_FILE="$STATS" TRANSLATE_BACKEND=passthru TRANSLATE_FORCE=1 run_in >/dev/null
+printf '失败统计' | TRANSLATE_STATS=1 TRANSLATE_STATS_FILE="$STATS" TRANSLATE_BACKEND=none run_in >/dev/null
+
+eq "stats file has a header and three records" "4" "$(wc -l < "$STATS" | tr -d ' ')"
+
+summary="$(TRANSLATE_STATS_FILE="$STATS" bash "$SCRIPT" --stats)"
+case "$summary" in
+  *'requests: 3  ok: 2  failed: 1  cached: 1'*) ok "stats summary counts results and cache hits" ;;
+  *) bad "stats summary counts results and cache hits" "requests: 3 ok: 2 failed: 1 cached: 1" "$summary" ;;
+esac
+case "$summary" in
+  *'backends:'*'passthru=2'*'none=1'*) ok "stats summary groups by backend" ;;
+  *) bad "stats summary groups by backend" "passthru=2 none=1" "$summary" ;;
+esac
+
+if grep -q '统计测试文本' "$STATS"; then
+  bad "stats never record prompt text" "no prompt text" "prompt text found"
+else
+  ok "stats never record prompt text"
+fi
+
+if stat -c '%a' "$TMP" >/dev/null 2>&1; then
+  eq "stats file is 0600" "600" "$(stat -c '%a' "$STATS")"
+fi
+
+echo "== auto-translate hook =="
+
+HOOK="$ROOT/scripts/on-prompt-submit.sh"
+FAKE="$TMP/fake-translate.sh"
+cat > "$FAKE" <<'EOF'
+#!/usr/bin/env bash
+input="$(cat)"
+case " $* " in
+  *" --detect "*)
+    case "$input" in
+      *hello*) printf 'lang=en name=English need=0\n' ;;
+      *) printf 'lang=zh name=Chinese need=1\n' ;;
+    esac ;;
+  *)
+    printf 'TRANSLATE_META lang=zh name=Chinese target=English engine=fake cached=0\n'
+    printf '<<<TRANSLATION\n'
+    printf 'Translated: %s\n' "$input"
+    printf 'TRANSLATION>>>\n' ;;
+esac
+EOF
+chmod +x "$FAKE"
+
+out="$(printf '%s' '{"prompt":"你好世界"}' | TRANSLATE_AUTO=0 TRANSLATE_SCRIPT="$FAKE" bash "$HOOK")"
+eq "hook is silent when disabled" "" "$out"
+
+out="$(printf '%s' '{"prompt":"你好世界"}' | TRANSLATE_AUTO=1 TRANSLATE_SCRIPT="$FAKE" bash "$HOOK")"
+if command -v python3 >/dev/null 2>&1; then
+  injected="$(printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  case "$injected" in
+    *'Translated: 你好世界'*) ok "hook injects the translation as additionalContext" ;;
+    *) bad "hook injects the translation as additionalContext" "additionalContext with Translated: 你好世界" "$out" ;;
+  esac
+else
+  echo "  skip  (python3 not available)"
+fi
+
+out="$(printf '%s' '{"prompt":"hello world"}' | TRANSLATE_AUTO=1 TRANSLATE_SCRIPT="$FAKE" bash "$HOOK")"
+eq "hook stays silent for English prompts" "" "$out"
+
+out="$(printf '%s' '{"prompt":"/translate 你好"}' | TRANSLATE_AUTO=1 TRANSLATE_SCRIPT="$FAKE" bash "$HOOK")"
+eq "hook skips slash commands" "" "$out"
+
+printf 'TRANSLATE_AUTO=1\n' > "$TMP/auto.conf"
+out="$(printf '%s' '{"prompt":"你好"}' | env -u TRANSLATE_AUTO \
+  TRANSLATE_CONFIG="$TMP/auto.conf" TRANSLATE_SCRIPT="$FAKE" bash "$HOOK")"
+case "$out" in
+  *'additionalContext'*) ok "config file can enable the hook" ;;
+  *) bad "config file can enable the hook" "additionalContext" "$out" ;;
+esac
+
+FAIL_FAKE="$TMP/fail-translate.sh"
+cat > "$FAIL_FAKE" <<'EOF'
+#!/usr/bin/env bash
+input="$(cat)"
+case " $* " in
+  *" --detect "*) printf 'lang=zh name=Chinese need=1\n' ;;
+  *) printf 'TRANSLATE_FAILED: nope\n<<<ORIGINAL\n%s\nORIGINAL>>>\n' "$input" ;;
+esac
+EOF
+chmod +x "$FAIL_FAKE"
+out="$(printf '%s' '{"prompt":"你好"}' | TRANSLATE_AUTO=1 TRANSLATE_SCRIPT="$FAIL_FAKE" bash "$HOOK")"
+eq "hook stays silent when translation fails" "" "$out"
+
 echo "== language detection =="
 
 if command -v perl >/dev/null 2>&1; then
@@ -246,6 +345,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             code, payload = int(mode), {"error": {"message": mode}}
         elif mode == "residue":
             code, payload = 200, {"content": [{"type": "text", "text": "这是没有被翻译的中文内容"}]}
+        elif mode == "echo":
+            text = ""
+            try:
+                data = json.loads(body.decode("utf-8"))
+                for message in reversed(data.get("messages") or []):
+                    if message.get("role") != "user":
+                        continue
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        text = content
+                    elif isinstance(content, list):
+                        text = "".join(
+                            block.get("text", "") for block in content
+                            if isinstance(block, dict) and block.get("type") == "text"
+                        )
+                    break
+            except Exception:
+                pass
+            code, payload = 200, {"content": [{"type": "text", "text": text}]}
         else:
             code, payload = 200, {"content": [{"type": "text", "text": "Hello translated"}]}
         raw = b"not json" if payload is None else json.dumps(payload).encode()
@@ -337,6 +455,93 @@ PY
 
   out="$(mock_call normal $'请修改这段代码\n```bash\necho hi\n```')"
   has_prefix "code blocks changed by the backend are rejected" "$out" "TRANSLATE_FAILED"
+else
+  echo "  skip  (python3 not available)"
+fi
+
+echo "== proxy prototype =="
+
+if command -v python3 >/dev/null 2>&1; then
+  PROXY_FAKE="$TMP/fake-translator.sh"
+  cat > "$PROXY_FAKE" <<'EOF'
+#!/usr/bin/env bash
+input="$(cat)"
+case " $* " in
+  *" --detect "*)
+    case "$input" in
+      *hello*) printf 'lang=en name=English need=0\n' ;;
+      *) printf 'lang=zh name=Chinese need=1\n' ;;
+    esac ;;
+  *) printf 'TRANSLATED:%s' "$input" ;;
+esac
+EOF
+  chmod +x "$PROXY_FAKE"
+
+  start_mock echo
+  PROXY_UPSTREAM="http://127.0.0.1:$MOCK_PORT"
+  PROXY_PORT="$(python3 -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()')"
+  TRANSLATE_PROXY_LISTEN="127.0.0.1:$PROXY_PORT" \
+    TRANSLATE_PROXY_UPSTREAM="$PROXY_UPSTREAM" \
+    TRANSLATE_PROXY_SCRIPT="$PROXY_FAKE" \
+    python3 "$ROOT/proxy/translate_proxy.py" >/dev/null 2>&1 </dev/null &
+  MOCK_PIDS="$MOCK_PIDS $!"
+
+  i=0
+  while [ "$i" -lt 100 ]; do
+    if python3 -c "import urllib.request
+urllib.request.urlopen('http://127.0.0.1:$PROXY_PORT/healthz', timeout=1)" 2>/dev/null; then
+      break
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+
+  proxy_post() {
+    python3 - "$PROXY_PORT" "$1" <<'PY'
+import json, sys, urllib.request
+port, text = int(sys.argv[1]), sys.argv[2]
+body = json.dumps({
+    "model": "x",
+    "max_tokens": 10,
+    "messages": [{"role": "user", "content": text}],
+}).encode()
+request = urllib.request.Request(
+    f"http://127.0.0.1:{port}/v1/messages",
+    data=body,
+    headers={"content-type": "application/json"},
+)
+with urllib.request.urlopen(request, timeout=10) as response:
+    print(response.read().decode())
+PY
+  }
+
+  out="$(proxy_post '你好世界')"
+  proxy_text="$(printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    print("".join(part.get("text", "") for part in data.get("content", [])
+                  if part.get("type") == "text"))
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  eq "proxy replaces the last user prompt with its translation" "TRANSLATED:你好世界" "$proxy_text"
+
+  out="$(proxy_post 'hello world')"
+  proxy_text="$(printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    print("".join(part.get("text", "") for part in data.get("content", [])
+                  if part.get("type") == "text"))
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  eq "proxy leaves English prompts untouched" "hello world" "$proxy_text"
 else
   echo "  skip  (python3 not available)"
 fi
@@ -537,6 +742,71 @@ if [ -e "$TMP/purge-cache" ]; then
   bad "--purge removes the cache" "no $TMP/purge-cache" "still present"
 else
   ok "--purge removes the cache"
+fi
+
+echo "== plugin packaging =="
+
+SKILL="$ROOT/skills/translate/SKILL.md"
+PLUGIN="$ROOT/.claude-plugin/plugin.json"
+MARKET="$ROOT/.claude-plugin/marketplace.json"
+
+# shellcheck disable=SC2016
+if grep -qF '${CLAUDE_PLUGIN_ROOT}/scripts/translate.sh' "$SKILL"; then
+  ok "skill references the bundled script via CLAUDE_PLUGIN_ROOT"
+else
+  bad "skill references the bundled script via CLAUDE_PLUGIN_ROOT" '${CLAUDE_PLUGIN_ROOT}/scripts/translate.sh' "not found"
+fi
+
+if grep -Eq '__CLAUDE_TRANSLATE_EOF_[0-9a-f]+__' "$SKILL"; then
+  ok "skill ships a heredoc delimiter"
+else
+  bad "skill ships a heredoc delimiter" "__CLAUDE_TRANSLATE_EOF_<hex>__" "not found"
+fi
+
+if grep -q 'TRANSLATE_META' "$SKILL" && grep -q 'detected:' "$SKILL"; then
+  ok "skill handles META output and displays the detected language"
+else
+  bad "skill handles META output and displays the detected language" "TRANSLATE_META + detected:" "not found"
+fi
+
+if grep -q '"name": "prompt-translate"' "$PLUGIN"; then
+  ok "plugin manifest has a non-reserved name"
+else
+  bad "plugin manifest has a non-reserved name" '"name": "prompt-translate"' "$(cat "$PLUGIN" 2>/dev/null)"
+fi
+
+if grep -q '"commands": \[\]' "$PLUGIN"; then
+  ok "plugin does not expose the user-level \$HOME command template"
+else
+  bad "plugin does not expose the user-level \$HOME command template" '"commands": []' "$(cat "$PLUGIN" 2>/dev/null)"
+fi
+
+if grep -q '"name": "turbosnail-translate"' "$MARKET"; then
+  ok "marketplace lists the plugin"
+else
+  bad "marketplace lists the plugin" '"name": "turbosnail-translate"' "$(cat "$MARKET" 2>/dev/null)"
+fi
+
+if [ -x "$ROOT/scripts/on-prompt-submit.sh" ]; then
+  ok "hook script is executable"
+else
+  bad "hook script is executable" "0755 scripts/on-prompt-submit.sh" "not executable"
+fi
+
+if grep -q 'on-prompt-submit.sh' "$ROOT/hooks/hooks.json"; then
+  ok "hooks.json registers the auto-translate hook"
+else
+  bad "hooks.json registers the auto-translate hook" "on-prompt-submit.sh" "not found"
+fi
+
+if command -v claude >/dev/null 2>&1; then
+  if claude plugin validate --strict "$ROOT" >/dev/null 2>&1; then
+    ok "claude plugin validate --strict passes"
+  else
+    bad "claude plugin validate --strict passes" "Validation passed" "failed"
+  fi
+else
+  echo "  skip  (claude CLI not available)"
 fi
 
 echo "== backend defaults =="

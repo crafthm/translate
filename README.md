@@ -56,6 +56,42 @@ api | claude | passthru        翻译后端
 
 安装后重启 Claude Code 会话即可使用。
 
+### 以插件方式安装（分发/自动更新）
+
+仓库同时是一个 Claude Code 插件与自建 marketplace：
+
+```text
+.claude-plugin/plugin.json        # 插件清单
+.claude-plugin/marketplace.json   # marketplace 目录
+skills/translate/SKILL.md         # 插件入口（/<plugin>:translate）
+hooks/hooks.json                  # 可选自动翻译 hook
+scripts/translate.sh              # 打包进插件的后端
+```
+
+用户安装：
+
+```text
+/plugin marketplace add <owner>/translate
+/plugin install prompt-translate@turbosnail-translate
+```
+
+或命令行：
+
+```bash
+claude plugin marketplace add <owner>/translate
+claude plugin install prompt-translate@turbosnail-translate
+```
+
+更新：递增 `.claude-plugin/plugin.json` 的 `version` 并推送，用户执行
+`claude plugin update prompt-translate@turbosnail-translate`。
+
+注意：
+
+- 插件组件会被命名空间化，调用名是 `/prompt-translate:translate`，不是裸 `/translate`；
+- 插件内的脚本通过 `${CLAUDE_PLUGIN_ROOT}/scripts/translate.sh` 引用，无需安装期改写路径；
+- 插件清单把 `commands` 设为空，避免暴露指向 `$HOME` 的旧命令模板；需要裸 `/translate` 时继续用 `./install.sh`；
+- 开发调试：`claude --plugin-dir .`；发布前：`claude plugin validate --strict .`。
+
 ## 使用
 
 ```text
@@ -69,6 +105,7 @@ api | claude | passthru        翻译后端
 translate.sh "你好"                       # 纯译文
 translate.sh --meta "你好"                # 协议输出（命令模板使用）
 translate.sh --detect "エラー処理"        # lang=ja name=Japanese need=1
+translate.sh --stats                      # 汇总已记录的延迟/token/缓存命中
 translate.sh --backend passthru "你好"    # 调试直通
 echo "多行文本" | translate.sh            # 从 stdin 读取
 ```
@@ -111,6 +148,8 @@ TRANSLATE_CACHE_TTL=604800
 | `TRANSLATE_SKIP_ASCII` | `1` | 拉丁文本视为英文直接放行 |
 | `TRANSLATE_LATIN` | `auto` | `auto \| always \| never`；`always` 强制翻译拉丁文本 |
 | `TRANSLATE_CONFIG` | 见上 | 指定配置文件路径 |
+| `TRANSLATE_STATS` | `0` | `1` 时记录延迟/token/缓存统计 |
+| `TRANSLATE_STATS_FILE` | `~/.cache/claude-translate/stats.tsv` | 统计文件（`0600`） |
 | `TRANSLATE_DEBUG` | `0` | `1` 时向 stderr 输出诊断 |
 
 `TRANSLATE_FORCE`（测试用）可强制翻译 ASCII 输入。
@@ -156,6 +195,63 @@ timeout "$TRANSLATE_TIMEOUT" claude -p "$text" --tools "" --append-system-prompt
 - `--no-cache` 或 `TRANSLATE_CACHE=0` 完全绕过；
 - 命中时 `TRANSLATE_META` 中标记 `cached=1`。
 
+## 统计
+
+`TRANSLATE_STATS=1` 时，每次翻译（成功或失败，含缓存命中）追加一行 TSV 到
+`TRANSLATE_STATS_FILE`：
+
+```text
+# ts	result	backend	model	lang	target	bytes	cached	ms	in_tokens	out_tokens
+```
+
+- 不记录提示词原文或译文，只记录元数据；
+- `api` 后端从响应 `usage` 提取 token，其余后端为 0；
+- 文件权限 `0600`，目录 `0700`；
+- 汇总：
+
+```bash
+TRANSLATE_STATS=1 translate.sh "你好" >/dev/null
+translate.sh --stats
+```
+
+```text
+stats: ~/.cache/claude-translate/stats.tsv
+requests: 3  ok: 2  failed: 1  cached: 1 (33.3%)
+latency_ms: avg 18  max 22
+tokens: input 0  output 0
+backends: passthru=2 none=1
+```
+
+## 自动翻译模式（可选）
+
+插件自带 `UserPromptSubmit` hook（`hooks/hooks.json`），**默认关闭**：
+
+- 启用：环境变量 `TRANSLATE_AUTO=1`，或配置文件写 `TRANSLATE_AUTO=1`；
+- 行为：检测到需要翻译时，通过 `hookSpecificOutput.additionalContext` 注入英文译文。`UserPromptSubmit` 不能替换原文，模型仍会看到原始提示词；
+- 静默跳过：斜杠命令、英文提示词、检测失败、翻译失败；
+- 延迟开关：`TRANSLATE_AUTO_TIMEOUT`（默认 5 秒，检测与翻译各一次），hook 总超时 15 秒；
+- 注入内容最多 4000 字符；启用后每次提交都会触发一次本地检测。
+
+## 实验性：本地代理
+
+`proxy/translate_proxy.py` 是“真正替换 prompt”的原型：
+
+- 监听本地 `127.0.0.1:8788`，处理 `POST /v1/messages`；
+- 用 `translate.sh` 重写最后一条 user 消息中的文本块，保留 system、工具定义与鉴权头后转发上游；
+- 检测为英文或翻译失败时原样转发；
+- 仅原型：请求/响应缓冲、不流式、只处理 `/v1/messages`、不终止 TLS。
+
+```bash
+TRANSLATE_PROXY_UPSTREAM=https://api.anthropic.com python3 proxy/translate_proxy.py
+
+# 另一个终端
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
+```
+
+配置：`TRANSLATE_PROXY_LISTEN`、`TRANSLATE_PROXY_UPSTREAM`、
+`TRANSLATE_PROXY_SCRIPT`、`TRANSLATE_PROXY_TIMEOUT`、`TRANSLATE_PROXY_DEBUG`。
+不要把代理暴露到公网。
+
 ## 安全与隐私
 
 - 使用 `api` / `claude` 后端时，**原文会发送到对应服务**。需要保密时设置 `TRANSLATE_BACKEND=none`（由你自行处理），或指向自建 Anthropic 兼容网关；本项目不包含本地模型后端。
@@ -184,7 +280,7 @@ bash tests/test-translate.sh          # 单元/契约/安装器/mock 后端测�
 bash tests/test-translate.sh --live   # 额外调用真实后端（需要可用凭据）
 ```
 
-测试覆盖：协议、语言检测矩阵、特殊字符与 heredoc、缓存键/TTL/权限、配置优先级、输入完整性、长输入分块、安装器随机分隔符与路径改写、卸载/`--purge`、本地 HTTP mock（正常/空/401/429/500/慢响应/非 JSON/质量护栏）。
+测试覆盖：协议、语言检测矩阵、特殊字符与 heredoc、缓存键/TTL/权限、配置优先级、输入完整性、长输入分块、安装器随机分隔符与路径改写、卸载/`--purge`、本地 HTTP mock（正常/空/401/429/500/慢响应/非 JSON/质量护栏）、统计记录与汇总、自动翻译 hook、插件清单校验、代理改写。
 
 静态检查与 CI：
 

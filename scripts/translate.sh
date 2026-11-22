@@ -12,6 +12,7 @@
 #       --no-cache        bypass the on-disk cache
 #       --meta            emit TRANSLATE_META + <<<TRANSLATION fences (v0.2)
 #       --detect          print "lang=<code> name=<name> need=<0|1>" and exit
+#       --stats           print a summary of the statistics file and exit
 #   -h, --help            show help
 #       --version         print the script version
 #
@@ -37,6 +38,8 @@
 #   TRANSLATE_SKIP_ASCII     1|0, default 1 (skip Latin-only input)
 #   TRANSLATE_LATIN          auto|always|never, default auto (Latin-script text)
 #   TRANSLATE_CONFIG         config file, default ${XDG_CONFIG_HOME:-~/.config}/claude-translate/config
+#   TRANSLATE_STATS          1 to record latency/token/cache stats, default 0
+#   TRANSLATE_STATS_FILE     default ${TRANSLATE_CACHE_DIR}/stats.tsv
 #   TRANSLATE_FORCE          1 to translate even ASCII input (used by tests)
 #   TRANSLATE_DEBUG          1 for stderr diagnostics
 #
@@ -51,7 +54,7 @@
 
 set -uo pipefail
 
-VERSION="0.3.0"
+VERSION="1.0.0"
 PROTOCOL_VERSION="2"
 
 # ---------------------------------------------------------------- config -----
@@ -84,12 +87,19 @@ MAX_BYTES="${TRANSLATE_MAX_BYTES:-131072}"
 BACKEND="${TRANSLATE_BACKEND:-auto}"
 DEBUG="${TRANSLATE_DEBUG:-0}"
 TARGET="${TRANSLATE_TO:-English}"
+STATS_ENABLED="${TRANSLATE_STATS:-0}"
+STATS_FILE="${TRANSLATE_STATS_FILE:-$CACHE_DIR/stats.tsv}"
+USAGE_FILE=""
+START_MS=0
 
 case "$CACHE_TTL" in ''|*[!0-9]*) CACHE_TTL=604800 ;; esac
 case "$MAX_BYTES" in ''|*[!0-9]*) MAX_BYTES=131072 ;; esac
 
 BODY_TMP=""
-cleanup() { [ -n "$BODY_TMP" ] && rm -f "$BODY_TMP"; }
+cleanup() {
+  [ -n "$BODY_TMP" ] && rm -f "$BODY_TMP"
+  [ -n "$USAGE_FILE" ] && rm -f "$USAGE_FILE"
+}
 trap cleanup EXIT
 
 log() { [ "$DEBUG" = "1" ] && printf '[translate] %s\n' "$*" >&2; return 0; }
@@ -108,17 +118,82 @@ Options:
       --no-cache         ignore and do not write the cache
       --meta             emit TRANSLATE_META and <<<TRANSLATION fences
       --detect           print the detected language and exit
+      --stats            print a summary of recorded statistics
   -h, --help             show this help
       --version          print the script version
 
 Environment: TRANSLATE_BACKEND, TRANSLATE_TO, TRANSLATE_MODEL, TRANSLATE_TIMEOUT,
              TRANSLATE_MAX_TOKENS, TRANSLATE_MAX_BYTES, TRANSLATE_CACHE,
              TRANSLATE_CACHE_DIR, TRANSLATE_CACHE_TTL, TRANSLATE_SKIP_ASCII,
-             TRANSLATE_LATIN, TRANSLATE_CONFIG, TRANSLATE_FORCE, TRANSLATE_DEBUG.
+             TRANSLATE_LATIN, TRANSLATE_CONFIG, TRANSLATE_STATS,
+             TRANSLATE_STATS_FILE, TRANSLATE_FORCE, TRANSLATE_DEBUG.
 EOF
 }
 
 fail() { printf 'TRANSLATE_FAILED: %s\n' "$*"; exit 0; }
+
+# ------------------------------------------------------------- statistics ----
+
+now_ms() {
+  if command -v perl >/dev/null 2>&1; then
+    perl -MTime::HiRes=time -e 'printf "%.0f\n", time * 1000'
+  else
+    printf '%s000' "$(date +%s)"
+  fi
+}
+
+stats_field() { printf '%s' "$1" | tr '\t\r\n' '   '; }
+
+# Append one TSV record. Prompt text is never written (design §6.2).
+record_stats() {
+  local result="$1" ms in_tok=0 out_tok=0 dir
+  [ "$STATS_ENABLED" = "1" ] || return 0
+  ms=$(( $(now_ms) - START_MS ))
+  if [ -n "$USAGE_FILE" ] && [ -s "$USAGE_FILE" ]; then
+    read -r in_tok out_tok <<< "$(awk -F'\t' '{i+=$1; o+=$2} END {printf "%d %d\n", i+0, o+0}' "$USAGE_FILE")"
+  fi
+  dir="$(dirname "$STATS_FILE")"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  chmod 700 "$dir" 2>/dev/null || true
+  if [ ! -e "$STATS_FILE" ]; then
+    ( umask 077
+      printf '# ts\tresult\tbackend\tmodel\tlang\ttarget\tbytes\tcached\tms\tin_tokens\tout_tokens\n' > "$STATS_FILE" ) 2>/dev/null || true
+  fi
+  ( umask 077
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$result" \
+      "$(stats_field "${CHOSEN:-unknown}")" "$(stats_field "${MODEL:-}")" \
+      "$(stats_field "${DETECTED_LANG:-unknown}")" "$(stats_field "${TARGET:-}")" \
+      "${TEXT_BYTES:-0}" "${CACHED:-0}" "$ms" "$in_tok" "$out_tok" >> "$STATS_FILE" ) 2>/dev/null || true
+  chmod 600 "$STATS_FILE" 2>/dev/null || true
+}
+
+print_stats() {
+  if [ ! -s "$STATS_FILE" ]; then
+    printf 'no stats recorded. Set TRANSLATE_STATS=1 to collect.\n'
+    return 0
+  fi
+  printf 'stats: %s\n' "$STATS_FILE"
+  awk -F'\t' '
+    /^#/ { next }
+    NF >= 11 {
+      n++; res[$2]++; bk[$3]++;
+      if ($8 == 1) cached++;
+      ms += $9; if ($9 > max) max = $9;
+      it += $10; ot += $11
+    }
+    END {
+      if (n == 0) { print "no entries"; exit }
+      printf "requests: %d  ok: %d  failed: %d  cached: %d", n, res["ok"] + 0, res["failed"] + 0, cached + 0
+      printf " (%.1f%%)\n", 100.0 * cached / n
+      printf "latency_ms: avg %d  max %d\n", ms / n, max
+      printf "tokens: input %d  output %d\n", it, ot
+      printf "backends:"
+      for (b in bk) printf " %s=%d", b, bk[b]
+      printf "\n"
+    }
+  ' "$STATS_FILE"
+}
 
 # ---------------------------------------------------------------- input ------
 
@@ -126,6 +201,7 @@ TEXT=""
 HAVE_TEXT=0
 META=0
 DETECT_ONLY=0
+STATS_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -139,6 +215,7 @@ while [ $# -gt 0 ]; do
     --no-cache) CACHE_ENABLED=0; shift ;;
     --meta) META=1; shift ;;
     --detect) DETECT_ONLY=1; shift ;;
+    --stats) STATS_ONLY=1; shift ;;
     --) shift
         if [ $# -gt 0 ]; then TEXT="${TEXT:+$TEXT }$*"; HAVE_TEXT=1; fi
         break ;;
@@ -146,6 +223,11 @@ while [ $# -gt 0 ]; do
     *) TEXT="${TEXT:+$TEXT }$1"; HAVE_TEXT=1; shift ;;
   esac
 done
+
+if [ "$STATS_ONLY" = "1" ]; then
+  print_stats
+  exit 0
+fi
 
 if [ "$HAVE_TEXT" -eq 0 ] && [ ! -t 0 ]; then
   TEXT="$(cat)"
@@ -401,6 +483,22 @@ backend_api() {
     rc=$?
     if [ "$rc" -eq 0 ] && [ "${http:0:1}" = "2" ]; then
       out="$(parse_response "$engine" "$payload_file")"
+      if [ -n "${out//[[:space:]]/}" ] && [ -n "${TRANSLATE_USAGE_FILE:-}" ]; then
+        if [ "$engine" = "jq" ]; then
+          jq -r '[(.usage.input_tokens // 0), (.usage.output_tokens // 0)] | @tsv' \
+            "$payload_file" >> "$TRANSLATE_USAGE_FILE" 2>/dev/null || true
+        else
+          python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        usage = (json.load(fh) or {}).get("usage") or {}
+    print(int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), sep="\t")
+except Exception:
+    pass
+' "$payload_file" >> "$TRANSLATE_USAGE_FILE" 2>/dev/null || true
+        fi
+      fi
       rm -f "$payload_file"; BODY_TMP=""
       if [ -n "${out//[[:space:]]/}" ]; then
         printf '%s' "$out"
@@ -509,6 +607,12 @@ if [ "$FORCE" != "1" ] && [ "$DO_SKIP" = "1" ]; then
   exit 0
 fi
 
+START_MS="$(now_ms)"
+if [ "$STATS_ENABLED" = "1" ]; then
+  USAGE_FILE="$(mktemp "${TMPDIR:-/tmp}/translate-usage.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$USAGE_FILE" ]; then export TRANSLATE_USAGE_FILE="$USAGE_FILE"; fi
+fi
+
 TEXT_BYTES="$(text_bytes "$TEXT")"
 CHOSEN="$(resolve_backend)"
 MODEL=""
@@ -565,6 +669,7 @@ fi
 
 # Translation failed: echo the original so the caller can retry (design §4.4.2).
 if [ -z "${OUT//[[:space:]]/}" ]; then
+  record_stats failed
   if [ -n "$FAIL_REASON" ]; then
     printf 'TRANSLATE_FAILED: %s.\n' "$FAIL_REASON"
   else
@@ -578,6 +683,8 @@ if [ -z "${OUT//[[:space:]]/}" ]; then
   printf '<<<ORIGINAL\n%s\nORIGINAL>>>\n' "$TEXT"
   exit 0
 fi
+
+record_stats ok
 
 if [ -n "$CACHE_FILE" ] && [ "$CACHED" -eq 0 ]; then
   if mkdir -p "$CACHE_DIR" 2>/dev/null; then

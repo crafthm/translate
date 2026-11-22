@@ -1,0 +1,14 @@
+{
+  "name": "turbosnail-translate",
+  "owner": {
+    "name": "turbosnail"
+  },
+  "description": "Prompt translation for Claude Code: translate non-English prompts, show the translation, then execute the English version.",
+  "plugins": [
+    {
+      "name": "prompt-translate",
+      "source": "./",
+      "description": "Translate non-English prompts into English, show the translation, then execute the English version."
+    }
+  ]
+}
