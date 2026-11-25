@@ -1,0 +1,12 @@
+{
+  "name": "prompt-translate",
+  "displayName": "Prompt Translate",
+  "version": "1.0.0",
+  "description": "Translate non-English prompts into English, show the translation, then execute the English version.",
+  "author": {
+    "name": "turbosnail"
+  },
+  "license": "MIT",
+  "keywords": ["translation", "i18n", "prompt"],
+  "commands": []
+}

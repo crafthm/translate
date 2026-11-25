@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Shellcheck
+        run: shellcheck scripts/translate.sh scripts/on-prompt-submit.sh install.sh tests/test-translate.sh
+
+      - name: Syntax check
+        run: bash -n scripts/translate.sh && bash -n scripts/on-prompt-submit.sh && bash -n install.sh && bash -n tests/test-translate.sh
+
+      - name: Python syntax
+        run: python3 -m py_compile proxy/translate_proxy.py
+
+      - name: Validate plugin
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude plugin validate --strict .
+
+      - name: Tests
+        run: bash tests/test-translate.sh
