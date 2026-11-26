@@ -335,6 +335,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         with open(reqfile, "wb") as fh:
             fh.write(body)
+        with open(reqfile + ".meta", "w", encoding="utf-8") as fh:
+            fh.write(self.requestline + "\n")
+            for name, value in self.headers.items():
+                fh.write(f"{name}: {value}\n")
         if mode == "slow":
             time.sleep(3)
         if mode == "empty":
@@ -345,6 +349,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             code, payload = int(mode), {"error": {"message": mode}}
         elif mode == "residue":
             code, payload = 200, {"content": [{"type": "text", "text": "这是没有被翻译的中文内容"}]}
+        elif mode.startswith("google"):
+            text = "Hello translated"
+            if mode == "google-escaped":
+                text = "Don&#39;t &amp; won&#39;t"
+            elif mode == "google-echo":
+                try:
+                    text = json.loads(body.decode("utf-8")).get("q") or ""
+                except Exception:
+                    text = ""
+            code, payload = 200, {"data": {"translations": [{"translatedText": text}]}}
+        elif mode.startswith("azure"):
+            text = "Hello translated"
+            if mode == "azure-echo":
+                try:
+                    text = json.loads(body.decode("utf-8"))[0].get("Text") or ""
+                except Exception:
+                    text = ""
+            code, payload = 200, [{"translations": [{"text": text, "to": "en"}]}]
+        elif mode.startswith("amazon"):
+            text = "Hello translated"
+            if mode == "amazon-echo":
+                try:
+                    text = json.loads(body.decode("utf-8")).get("Text") or ""
+                except Exception:
+                    text = ""
+            code, payload = 200, {"TranslatedText": text}
         elif mode == "echo":
             text = ""
             try:
@@ -455,6 +485,189 @@ PY
 
   out="$(mock_call normal $'请修改这段代码\n```bash\necho hi\n```')"
   has_prefix "code blocks changed by the backend are rejected" "$out" "TRANSLATE_FAILED"
+else
+  echo "  skip  (python3 not available)"
+fi
+
+echo "== cloud backends (google / azure / amazon) =="
+
+if command -v python3 >/dev/null 2>&1; then
+  google_call() {
+    local mode="$1" text="$2" target="${3:-English}"
+    start_mock "$mode"
+    printf '%s' "$text" | TRANSLATE_GOOGLE_API_KEY=test-google-key \
+      TRANSLATE_GOOGLE_ENDPOINT="http://127.0.0.1:$MOCK_PORT" \
+      TRANSLATE_BACKEND=google TRANSLATE_TO="$target" TRANSLATE_CACHE=0 \
+      TRANSLATE_FORCE=1 TRANSLATE_TIMEOUT=5 run_in
+  }
+
+  out="$(google_call google '你好，世界')"
+  eq "google backend parses data.translations[].translatedText" "Hello translated" "$out"
+  if grep -q '"target": "en"' "$TMP/req-google.json"; then
+    ok "google request sends the target language code"
+  else
+    bad "google request sends the target language code" '"target": "en"' "$(cat "$TMP/req-google.json" 2>/dev/null)"
+  fi
+  if grep -qi '^x-goog-api-key: test-google-key' "$TMP/req-google.json.meta"; then
+    ok "google request carries the API key header"
+  else
+    bad "google request carries the API key header" "x-goog-api-key" "$(cat "$TMP/req-google.json.meta" 2>/dev/null)"
+  fi
+  if grep -q 'POST /language/translate/v2 ' "$TMP/req-google.json.meta"; then
+    ok "google request hits the v2 translate endpoint"
+  else
+    bad "google request hits the v2 translate endpoint" "POST /language/translate/v2" "$(cat "$TMP/req-google.json.meta" 2>/dev/null)"
+  fi
+
+  out="$(google_call google-escaped '你好')"
+  eq "google HTML entities are decoded" "Don't & won't" "$out"
+
+  out="$(google_call google-echo 'hello world' Japanese)"
+  eq "google backend echoes the translated text" "hello world" "$out"
+  if grep -q '"target": "ja"' "$TMP/req-google-echo.json"; then
+    ok "language names map to google codes (Japanese -> ja)"
+  else
+    bad "language names map to google codes (Japanese -> ja)" '"target": "ja"' "$(cat "$TMP/req-google-echo.json" 2>/dev/null)"
+  fi
+
+  out="$(google_call google-echo 'hello' Chinese)"
+  if grep -q '"target": "zh-CN"' "$TMP/req-google-echo.json"; then
+    ok "Chinese maps to zh-CN for google"
+  else
+    bad "Chinese maps to zh-CN for google" '"target": "zh-CN"' "$(cat "$TMP/req-google-echo.json" 2>/dev/null)"
+  fi
+
+  code_sample=$'Please keep this block.\n\n```bash\necho "hi"\n```\n\nThanks'
+  out="$(google_call google-echo "$code_sample")"
+  eq "google backend masks and restores fenced code blocks" "$code_sample" "$out"
+
+  out="$(google_call 401 '你好')"
+  has_prefix "google HTTP 401 is a failure" "$out" "TRANSLATE_FAILED"
+
+  out="$(printf '你好' | env -u TRANSLATE_GOOGLE_API_KEY -u GOOGLE_TRANSLATE_API_KEY \
+    -u GOOGLE_API_KEY TRANSLATE_BACKEND=google TRANSLATE_CACHE=0 bash "$SCRIPT")"
+  has_prefix "google without an API key fails" "$out" "TRANSLATE_FAILED"
+
+  azure_call() {
+    local mode="$1" text="$2" target="${3:-English}"
+    start_mock "$mode"
+    printf '%s' "$text" | TRANSLATE_AZURE_KEY=test-azure-key \
+      TRANSLATE_AZURE_REGION=eastus \
+      TRANSLATE_AZURE_ENDPOINT="http://127.0.0.1:$MOCK_PORT" \
+      TRANSLATE_BACKEND=azure TRANSLATE_TO="$target" TRANSLATE_CACHE=0 \
+      TRANSLATE_FORCE=1 TRANSLATE_TIMEOUT=5 run_in
+  }
+
+  out="$(azure_call azure '你好')"
+  eq "azure backend parses translations[].text" "Hello translated" "$out"
+  if grep -qi '^ocp-apim-subscription-key: test-azure-key' "$TMP/req-azure.json.meta"; then
+    ok "azure request carries the subscription key header"
+  else
+    bad "azure request carries the subscription key header" "Ocp-Apim-Subscription-Key" "$(cat "$TMP/req-azure.json.meta" 2>/dev/null)"
+  fi
+  if grep -qi '^ocp-apim-subscription-region: eastus' "$TMP/req-azure.json.meta"; then
+    ok "azure request carries the subscription region header"
+  else
+    bad "azure request carries the subscription region header" "Ocp-Apim-Subscription-Region: eastus" "$(cat "$TMP/req-azure.json.meta" 2>/dev/null)"
+  fi
+  if grep -q 'POST /translate?api-version=3.0&to=en ' "$TMP/req-azure.json.meta"; then
+    ok "azure request uses the v3 translate endpoint"
+  else
+    bad "azure request uses the v3 translate endpoint" "POST /translate?api-version=3.0&to=en" "$(cat "$TMP/req-azure.json.meta" 2>/dev/null)"
+  fi
+
+  azure_call azure-echo 'hello' Chinese >/dev/null
+  if grep -q 'to=zh-Hans' "$TMP/req-azure-echo.json.meta"; then
+    ok "Chinese maps to zh-Hans for azure"
+  else
+    bad "Chinese maps to zh-Hans for azure" "to=zh-Hans" "$(cat "$TMP/req-azure-echo.json.meta" 2>/dev/null)"
+  fi
+
+  out="$(azure_call 401 '你好')"
+  has_prefix "azure HTTP 401 is a failure" "$out" "TRANSLATE_FAILED"
+
+  amazon_call() {
+    local mode="$1" text="$2" target="${3:-English}"
+    start_mock "$mode"
+    printf '%s' "$text" | env -u AWS_SESSION_TOKEN \
+      AWS_ACCESS_KEY_ID=AKIDTEST AWS_SECRET_ACCESS_KEY=SECRET123 \
+      TRANSLATE_AMAZON_REGION=us-east-1 \
+      TRANSLATE_AMAZON_ENDPOINT="http://127.0.0.1:$MOCK_PORT" \
+      TRANSLATE_BACKEND=amazon TRANSLATE_TO="$target" TRANSLATE_CACHE=0 \
+      TRANSLATE_FORCE=1 TRANSLATE_TIMEOUT=5 bash "$SCRIPT"
+  }
+
+  out="$(amazon_call amazon '你好')"
+  eq "amazon backend parses TranslatedText" "Hello translated" "$out"
+  if grep -qi '^authorization: AWS4-HMAC-SHA256 Credential=AKIDTEST/[0-9]*/us-east-1/translate/aws4_request' \
+      "$TMP/req-amazon.json.meta"; then
+    ok "amazon request is SigV4 signed"
+  else
+    bad "amazon request is SigV4 signed" "Authorization: AWS4-HMAC-SHA256 Credential=AKIDTEST/..." "$(cat "$TMP/req-amazon.json.meta" 2>/dev/null)"
+  fi
+  if grep -qi '^x-amz-target: AWSShineFrontendService_20170701.TranslateText' "$TMP/req-amazon.json.meta"; then
+    ok "amazon request sets the TranslateText target"
+  else
+    bad "amazon request sets the TranslateText target" "X-Amz-Target: ...TranslateText" "$(cat "$TMP/req-amazon.json.meta" 2>/dev/null)"
+  fi
+  if grep -q '"SourceLanguageCode": "auto"' "$TMP/req-amazon.json"; then
+    ok "amazon request asks for source auto-detection"
+  else
+    bad "amazon request asks for source auto-detection" '"SourceLanguageCode": "auto"' "$(cat "$TMP/req-amazon.json" 2>/dev/null)"
+  fi
+
+  amazon_call amazon-echo 'hello' Chinese >/dev/null
+  if grep -q '"TargetLanguageCode": "zh"' "$TMP/req-amazon-echo.json"; then
+    ok "Chinese maps to zh for amazon"
+  else
+    bad "Chinese maps to zh for amazon" '"TargetLanguageCode": "zh"' "$(cat "$TMP/req-amazon-echo.json" 2>/dev/null)"
+  fi
+
+  out="$(amazon_call amazon-echo "$code_sample")"
+  eq "amazon backend masks and restores fenced code blocks" "$code_sample" "$out"
+
+  out="$(amazon_call 401 '你好')"
+  has_prefix "amazon HTTP 401 is a failure" "$out" "TRANSLATE_FAILED"
+
+  out="$(printf '你好' | env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+    TRANSLATE_BACKEND=amazon TRANSLATE_CACHE=0 bash "$SCRIPT")"
+  has_prefix "amazon without credentials fails" "$out" "TRANSLATE_FAILED"
+
+  # auto selection picks provider keys before falling back to the claude CLI.
+  start_mock google
+  out="$(printf '你好' | env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
+    -u TRANSLATE_BACKEND -u TRANSLATE_AZURE_KEY -u AZURE_TRANSLATOR_KEY \
+    -u GOOGLE_TRANSLATE_API_KEY -u GOOGLE_API_KEY \
+    TRANSLATE_GOOGLE_API_KEY=test-google-key \
+    TRANSLATE_GOOGLE_ENDPOINT="http://127.0.0.1:$MOCK_PORT" \
+    TRANSLATE_CACHE=0 TRANSLATE_FORCE=1 bash "$SCRIPT" --meta)"
+  case "$out" in
+    *'engine=google'*) ok "auto selects google when only a Google key is set" ;;
+    *) bad "auto selects google when only a Google key is set" "engine=google" "$out" ;;
+  esac
+
+  start_mock amazon
+  out="$(printf '你好' | env -u AWS_SESSION_TOKEN -u ANTHROPIC_API_KEY \
+    -u ANTHROPIC_AUTH_TOKEN -u TRANSLATE_BACKEND -u TRANSLATE_GOOGLE_API_KEY \
+    -u GOOGLE_TRANSLATE_API_KEY -u GOOGLE_API_KEY -u TRANSLATE_AZURE_KEY \
+    -u AZURE_TRANSLATOR_KEY \
+    TRANSLATE_AMAZON_AUTO=1 AWS_ACCESS_KEY_ID=AKIDTEST \
+    AWS_SECRET_ACCESS_KEY=SECRET123 TRANSLATE_AMAZON_REGION=us-east-1 \
+    TRANSLATE_AMAZON_ENDPOINT="http://127.0.0.1:$MOCK_PORT" \
+    TRANSLATE_CACHE=0 TRANSLATE_FORCE=1 bash "$SCRIPT" --meta)"
+  case "$out" in
+    *'engine=amazon'*) ok "auto selects amazon when TRANSLATE_AMAZON_AUTO=1" ;;
+    *) bad "auto selects amazon when TRANSLATE_AMAZON_AUTO=1" "engine=amazon" "$out" ;;
+  esac
+
+  start_mock google
+  out="$(printf '你好' | TRANSLATE_GOOGLE_API_KEY=test-google-key \
+    TRANSLATE_GOOGLE_ENDPOINT="http://127.0.0.1:$MOCK_PORT" \
+    TRANSLATE_BACKEND=gcp TRANSLATE_CACHE=0 TRANSLATE_FORCE=1 run_in --meta)"
+  case "$out" in
+    *'engine=google'*) ok "backend alias gcp resolves to google" ;;
+    *) bad "backend alias gcp resolves to google" "engine=google" "$out" ;;
+  esac
 else
   echo "  skip  (python3 not available)"
 fi
@@ -743,6 +956,64 @@ if [ -e "$TMP/purge-cache" ]; then
 else
   ok "--purge removes the cache"
 fi
+
+echo "== portability =="
+
+# A core.autocrlf=true checkout delivers CRLF. The installer must strip it
+# while copying, or the shebang and heredoc terminators break on Windows.
+crlfify() { while IFS= read -r line || [ -n "$line" ]; do printf '%s\r\n' "$line"; done < "$1" > "$2"; }
+
+CRLF_ROOT="$TMP/crlf-root"
+mkdir -p "$CRLF_ROOT/scripts" "$CRLF_ROOT/commands"
+cp "$ROOT/install.sh" "$CRLF_ROOT/install.sh"
+crlfify "$SCRIPT" "$CRLF_ROOT/scripts/translate.sh"
+crlfify "$COMMAND" "$CRLF_ROOT/commands/translate.md"
+CRLF_CMDS="$TMP/crlf-cmds"
+CRLF_SCRIPTS="$TMP/crlf-scripts"
+if CLAUDE_COMMANDS_DIR="$CRLF_CMDS" CLAUDE_TRANSLATE_DIR="$CRLF_SCRIPTS" \
+   bash "$CRLF_ROOT/install.sh" >/dev/null 2>&1; then
+  ok "installer accepts a CRLF checkout"
+else
+  bad "installer accepts a CRLF checkout" "exit 0" "non-zero"
+fi
+
+if grep -q "$(printf '\r')" "$CRLF_SCRIPTS/translate.sh" 2>/dev/null; then
+  bad "installed script is LF-only" "no CR" "CRLF survived"
+else
+  ok "installed script is LF-only"
+fi
+
+if grep -q "$(printf '\r')" "$CRLF_CMDS/translate.md" 2>/dev/null; then
+  bad "rendered command is LF-only" "no CR" "CRLF survived"
+else
+  ok "rendered command is LF-only"
+fi
+
+out="$(printf '' | bash "$CRLF_SCRIPTS/translate.sh" 2>/dev/null)"
+has_prefix "script installed from a CRLF checkout still runs" "$out" "TRANSLATE_EMPTY"
+
+# Backslashes cannot be substituted into the template's bash command safely.
+rc=0
+CLAUDE_COMMANDS_DIR="$TMP/bs-cmds" CLAUDE_TRANSLATE_DIR='C:\Users\test\scripts' \
+  bash "$ROOT/install.sh" >/dev/null 2>&1 || rc=$?
+eq "installer rejects backslash script directories" "2" "$rc"
+
+if grep -q 'eol=lf' "$ROOT/.gitattributes" 2>/dev/null &&
+   grep -Eq '^\*\.sh[[:space:]]+text[[:space:]]+eol=lf' "$ROOT/.gitattributes"; then
+  ok ".gitattributes pins shell scripts to LF"
+else
+  bad ".gitattributes pins shell scripts to LF" "*.sh text eol=lf" "$(cat "$ROOT/.gitattributes" 2>/dev/null)"
+fi
+
+# shellcheck disable=SC2016 # the \$HOME reference is literal in the template
+for needle in 'ConvertTo-BashPath' 'Random-Hex' 'CLAUDE_TRANSLATE_DIR' \
+              '\$HOME/.claude/scripts/claude-translate/translate.sh'; do
+  if grep -q "$needle" "$ROOT/install.ps1" 2>/dev/null; then
+    ok "PowerShell installer contains $needle"
+  else
+    bad "PowerShell installer contains $needle" "$needle" "not found"
+  fi
+done
 
 echo "== plugin packaging =="
 

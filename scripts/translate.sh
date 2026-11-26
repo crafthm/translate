@@ -8,7 +8,7 @@
 #
 # Options:
 #   -t, --to <language>   target language (default: English)
-#       --backend <name>  api | claude | passthru | none | auto
+#       --backend <name>  api | claude | google | azure | amazon | passthru | none | auto
 #       --no-cache        bypass the on-disk cache
 #       --meta            emit TRANSLATE_META + <<<TRANSLATION fences (v0.2)
 #       --detect          print "lang=<code> name=<name> need=<0|1>" and exit
@@ -26,7 +26,7 @@
 # Diagnostics never go to stdout; set TRANSLATE_DEBUG=1 to see them on stderr.
 #
 # Environment:
-#   TRANSLATE_BACKEND        api|claude|passthru|none|auto            (default: auto)
+#   TRANSLATE_BACKEND        api|claude|google|azure|amazon|passthru|none|auto (default: auto)
 #   TRANSLATE_TO             target language                       (default: English)
 #   TRANSLATE_MODEL          model for the api backend (default: claude-haiku-4-5)
 #   TRANSLATE_TIMEOUT        seconds, default 25
@@ -51,10 +51,26 @@
 #   ANTHROPIC_AUTH_TOKEN     sent as Bearer (or x-api-key when it looks like a key)
 #   ANTHROPIC_API_KEY        sent as x-api-key
 #   ANTHROPIC_DEFAULT_HAIKU_MODEL used when TRANSLATE_MODEL is unset
+#
+# The google backend talks to Google Cloud Translation v2:
+#   TRANSLATE_GOOGLE_API_KEY   API key (alias: GOOGLE_TRANSLATE_API_KEY)
+#   TRANSLATE_GOOGLE_ENDPOINT  default https://translation.googleapis.com
+#
+# The azure backend talks to Microsoft Azure Translator v3:
+#   TRANSLATE_AZURE_KEY        subscription key (aliases: AZURE_TRANSLATOR_KEY)
+#   TRANSLATE_AZURE_REGION     subscription region (aliases: AZURE_TRANSLATOR_REGION)
+#   TRANSLATE_AZURE_ENDPOINT   default https://api.cognitive.microsofttranslator.com
+#
+# The amazon backend talks to Amazon Translate (SigV4-signed):
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, optional AWS_SESSION_TOKEN
+#   TRANSLATE_AMAZON_REGION    default AWS_REGION/AWS_DEFAULT_REGION/us-east-1
+#   TRANSLATE_AMAZON_ENDPOINT  default https://translate.<region>.amazonaws.com
+#   TRANSLATE_AMAZON_AUTO=1    let TRANSLATE_BACKEND=auto select amazon (off by
+#                              default: generic AWS credentials are common)
 
 set -uo pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 PROTOCOL_VERSION="2"
 
 # ---------------------------------------------------------------- config -----
@@ -114,7 +130,7 @@ Usage:
 
 Options:
   -t, --to <language>    target language (default: English)
-  -b, --backend <name>   api | claude | passthru | none | auto
+  -b, --backend <name>   api | claude | google | azure | amazon | passthru | none | auto
       --no-cache         ignore and do not write the cache
       --meta             emit TRANSLATE_META and <<<TRANSLATION fences
       --detect           print the detected language and exit
@@ -126,7 +142,9 @@ Environment: TRANSLATE_BACKEND, TRANSLATE_TO, TRANSLATE_MODEL, TRANSLATE_TIMEOUT
              TRANSLATE_MAX_TOKENS, TRANSLATE_MAX_BYTES, TRANSLATE_CACHE,
              TRANSLATE_CACHE_DIR, TRANSLATE_CACHE_TTL, TRANSLATE_SKIP_ASCII,
              TRANSLATE_LATIN, TRANSLATE_CONFIG, TRANSLATE_STATS,
-             TRANSLATE_STATS_FILE, TRANSLATE_FORCE, TRANSLATE_DEBUG.
+             TRANSLATE_STATS_FILE, TRANSLATE_FORCE, TRANSLATE_DEBUG,
+             TRANSLATE_GOOGLE_API_KEY, TRANSLATE_AZURE_KEY, TRANSLATE_AZURE_REGION,
+             TRANSLATE_AMAZON_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
 EOF
 }
 
@@ -359,22 +377,104 @@ Rules:
 EOF
 }
 
+google_key() {
+  printf '%s' "${TRANSLATE_GOOGLE_API_KEY:-${GOOGLE_TRANSLATE_API_KEY:-}}"
+}
+
+azure_key() {
+  printf '%s' "${TRANSLATE_AZURE_KEY:-${AZURE_TRANSLATOR_KEY:-}}"
+}
+
+azure_region() {
+  printf '%s' "${TRANSLATE_AZURE_REGION:-${AZURE_TRANSLATOR_REGION:-}}"
+}
+
+amazon_credentials_present() {
+  [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]
+}
+
+# Accept common aliases and return the canonical backend name.
+normalize_backend() {
+  case "$1" in
+    google|gcp|google-cloud|google-translate) echo google ;;
+    azure|msft|microsoft|azure-translator)    echo azure ;;
+    amazon|aws|amazon-translate)              echo amazon ;;
+    *)                                        printf '%s' "$1" ;;
+  esac
+}
+
 resolve_backend() {
-  case "$BACKEND" in
+  case "$(normalize_backend "$BACKEND")" in
     auto)
       if [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; then
         echo api
+      elif [ -n "$(google_key)" ]; then
+        echo google
+      elif [ -n "$(azure_key)" ]; then
+        echo azure
+      elif [ "${TRANSLATE_AMAZON_AUTO:-0}" = "1" ] && amazon_credentials_present; then
+        echo amazon
       elif command -v claude >/dev/null 2>&1; then
         echo claude
       else
         echo none
       fi ;;
-    *) echo "$BACKEND" ;;
+    *) normalize_backend "$BACKEND" ;;
   esac
 }
 
-# Claude Code appends "[1M]" to request its 1M-context beta. Upstream APIs do
-# not know that suffix, so strip it before sending the model id.
+# Map a language name or code to a provider-neutral code (design §4.3.8).
+base_lang_code() {
+  local t
+  t="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  case "$t" in
+    english|en) echo en ;;
+    chinese|simplified-chinese|chinese-simplified|zh|zh-cn|zh-hans|zh_cn|中文|简体中文|简体|汉语) echo zh ;;
+    traditional-chinese|chinese-traditional|zh-tw|zh-hant|zh_tw|繁体中文|繁體中文|繁体) echo zh-tw ;;
+    japanese|ja|日本語|日语|日語) echo ja ;;
+    korean|ko|한국어|韩语|韓語) echo ko ;;
+    russian|ru|俄语|俄語) echo ru ;;
+    french|fr|法语|法語) echo fr ;;
+    german|de|德语|德語) echo de ;;
+    spanish|es|西班牙语|西班牙語) echo es ;;
+    portuguese|pt|葡萄牙语|葡语) echo pt ;;
+    italian|it|意大利语|意大利語) echo it ;;
+    arabic|ar|阿拉伯语|阿拉伯語) echo ar ;;
+    hindi|hi|印地语|印地語) echo hi ;;
+    thai|th|泰语|泰語) echo th ;;
+    vietnamese|vi|越南语|越南語) echo vi ;;
+    indonesian|id|印尼语|印尼語) echo id ;;
+    turkish|tr|土耳其语|土耳其語) echo tr ;;
+    dutch|nl|荷兰语|荷蘭語) echo nl ;;
+    polish|pl|波兰语|波蘭語) echo pl ;;
+    ukrainian|uk|乌克兰语|烏克蘭語) echo uk ;;
+    hebrew|he|希伯来语|希伯來語) echo he ;;
+    greek|el|希腊语|希臘語) echo el ;;
+    swedish|sv|瑞典语|瑞典語) echo sv ;;
+    danish|da|丹麦语|丹麥語) echo da ;;
+    finnish|fi|芬兰语|芬蘭語) echo 'fi' ;;
+    norwegian|no|挪威语|挪威語) echo no ;;
+    czech|cs|捷克语|捷克語) echo cs ;;
+    *) printf '%s' "$t" ;;
+  esac
+}
+
+# Turn TRANSLATE_TO into the code a provider expects.
+target_code() {
+  local provider="$1" code
+  code="$(base_lang_code "$TARGET")"
+  [ -n "$code" ] || code=en
+  case "$provider:$code" in
+    google:zh)    code=zh-CN ;;
+    google:zh-tw) code=zh-TW ;;
+    azure:zh)     code=zh-Hans ;;
+    azure:zh-tw)  code=zh-Hant ;;
+    amazon:zh-tw) code=zh-TW ;;
+  esac
+  printf '%s' "$code"
+}
+
+
 normalize_model() {
   local model="$1"
   case "$model" in
@@ -448,6 +548,366 @@ print("".join(part.get("text", "") for part in data["content"]
 ' "$file" 2>/dev/null
   fi
 }
+
+# Extract a value from a JSON file. jq_filter is the jq expression; py_path is
+# the same path for python (dot-separated, numeric segments index arrays).
+json_extract() {
+  local engine="$1" file="$2" jq_filter="$3" py_path="$4"
+  if [ "$engine" = "jq" ]; then
+    jq -r "$jq_filter // empty" "$file" 2>/dev/null
+  else
+    python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        value = json.load(fh)
+    for part in sys.argv[2].split("."):
+        value = value[int(part)] if part.isdigit() else value[part]
+    if value is None:
+        sys.exit(1)
+    print(value, end="")
+except Exception:
+    sys.exit(1)
+' "$file" "$py_path" 2>/dev/null
+  fi
+}
+
+build_google_payload() {
+  local engine="$1" text="$2" target="$3"
+  if [ "$engine" = "jq" ]; then
+    jq -n --arg q "$text" --arg t "$target" \
+      '{q:$q, target:$t, format:"text"}'
+  else
+    printf '%s' "$text" | TARGET="$target" python3 -c '
+import json, os, sys
+print(json.dumps({"q": sys.stdin.read(), "target": os.environ["TARGET"], "format": "text"}))
+'
+  fi
+}
+
+build_azure_payload() {
+  local engine="$1" text="$2"
+  if [ "$engine" = "jq" ]; then
+    jq -n --arg t "$text" '[{Text:$t}]'
+  else
+    printf '%s' "$text" | python3 -c '
+import json, sys
+print(json.dumps([{"Text": sys.stdin.read()}]))
+'
+  fi
+}
+
+build_amazon_payload() {
+  local engine="$1" text="$2" target="$3"
+  if [ "$engine" = "jq" ]; then
+    jq -n --arg t "$text" --arg target "$target" \
+      '{Text:$t, SourceLanguageCode:"auto", TargetLanguageCode:$target}'
+  else
+    printf '%s' "$text" | TARGET="$target" python3 -c '
+import json, os, sys
+print(json.dumps({
+    "Text": sys.stdin.read(),
+    "SourceLanguageCode": "auto",
+    "TargetLanguageCode": os.environ["TARGET"],
+}))
+'
+  fi
+}
+
+# Google returns HTML entities even with format=text.
+html_unescape() {
+  printf '%s' "$1" | if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import html, sys; sys.stdout.write(html.unescape(sys.stdin.read()))'
+  else
+    sed -e 's/&quot;/"/g' -e "s/&#39;/'/g" -e "s/&#x27;/'/g" \
+        -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+  fi
+}
+
+# POST body to url, writing the response to file. Retries once. Extra args are
+# passed to curl (headers). Returns 0 only for a 2xx response.
+http_post() {
+  local file="$1" url="$2" body="$3" attempt http rc
+  shift 3
+  for attempt in 1 2; do
+    http="$(curl -sS -o "$file" -w '%{http_code}' --max-time "$TIMEOUT" \
+      "$@" -d "$body" "$url" 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ "${http:0:1}" = "2" ]; then
+      return 0
+    fi
+    log "request failed: rc=$rc http=$http url=$url body=$(head -c 200 "$file" 2>/dev/null)"
+    [ "$attempt" -eq 1 ] && sleep 1
+  done
+  return 1
+}
+
+# --------------------------------------------------------------- hashing ----
+# Portable SHA-256. GNU sha256sum, macOS shasum, or openssl (any version);
+# the on-disk cache and the amazon backend both need a hex digest, and macOS
+# ships neither sha256sum nor a LibreSSL build that speaks `-macopt hexkey:`.
+hash_engine() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo sha256sum
+  elif command -v shasum >/dev/null 2>&1; then
+    echo shasum
+  elif command -v openssl >/dev/null 2>&1; then
+    echo openssl
+  else
+    echo none
+  fi
+}
+
+sha256_hex() {
+  case "$(hash_engine)" in
+    sha256sum) sha256sum | awk '{print $1}' ;;
+    shasum)    shasum -a 256 | awk '{print $1}' ;;
+    openssl)   openssl dgst -sha256 2>/dev/null | awk '{print $NF}' ;;
+    *)         return 1 ;;
+  esac
+}
+
+# HMAC-SHA256 with a text key. `openssl -hmac` works on OpenSSL and LibreSSL;
+# perl's Digest::SHA is core and is the fallback.
+hmac_text_key() {
+  local key="$1"
+  if command -v openssl >/dev/null 2>&1 &&
+     openssl dgst -sha256 -hmac "probe" </dev/null >/dev/null 2>&1; then
+    openssl dgst -sha256 -hmac "$key" | awk '{print $NF}'
+  elif perl_hmac_ok; then
+    perl -MDigest::SHA=hmac_sha256_hex -e '
+      binmode STDIN;
+      my $data = do { local $/; <STDIN> };
+      $data = q{} unless defined $data;
+      print hmac_sha256_hex($data, $ARGV[0]);
+    ' "$key" 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+# HMAC-SHA256 with a hex key (SigV4's derived-key chain). LibreSSL (macOS)
+# rejects `-macopt hexkey:`, so perl is preferred there.
+hmac_hex_key() {
+  local key="$1"
+  if perl_hmac_ok; then
+    perl -MDigest::SHA=hmac_sha256_hex -e '
+      binmode STDIN;
+      my $data = do { local $/; <STDIN> };
+      $data = q{} unless defined $data;
+      print hmac_sha256_hex($data, pack("H*", $ARGV[0]));
+    ' "$key" 2>/dev/null
+  elif command -v openssl >/dev/null 2>&1 &&
+       openssl dgst -sha256 -mac HMAC -macopt "hexkey:00" </dev/null >/dev/null 2>&1; then
+    openssl dgst -sha256 -mac HMAC -macopt "hexkey:${key}" | awk '{print $NF}'
+  else
+    return 1
+  fi
+}
+
+perl_hmac_ok() {
+  command -v perl >/dev/null 2>&1 &&
+    perl -MDigest::SHA=hmac_sha256_hex -e1 >/dev/null 2>&1
+}
+
+# Replace fenced code blocks with [[CT_CODE_n]] tokens so machine-translation
+# APIs cannot rewrite code. Blocks are saved under dir/block_n for restore.
+mask_code_blocks() {
+  local dir="$1" text="$2"
+  printf '%s\n' "$text" | awk -v dir="$dir" '
+    function close_block() { if (file != "") { close(file); file = "" } }
+    /^[[:space:]]*```/ {
+      if (!infence) {
+        n++; infence = 1; file = dir "/block_" n
+        printf "[[CT_CODE_%d]]\n", n
+        print $0 > file
+        next
+      }
+      infence = 0; print $0 >> file; close_block(); next
+    }
+    infence { print $0 >> file; next }
+    { print }
+    END { close_block() }
+  '
+}
+
+unmask_code_blocks() {
+  local dir="$1" text="$2"
+  printf '%s\n' "$text" | awk -v dir="$dir" '
+    {
+      had = 0
+      while (match($0, /\[\[CT_CODE_[0-9]+\]\]/)) {
+        had = 1
+        token = substr($0, RSTART, RLENGTH)
+        num = token; gsub(/[^0-9]/, "", num)
+        file = dir "/block_" num
+        printf "%s", substr($0, 1, RSTART - 1)
+        found = 0
+        while ((getline line < file) > 0) { print line; found = 1 }
+        close(file)
+        if (!found) { printf "%s", token }
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+      if ($0 != "" || !had) print
+    }
+  '
+}
+
+backend_google() {
+  local text="$1" key endpoint target payload file out engine
+  key="$(google_key)"
+  [ -n "$key" ] || { log "google: TRANSLATE_GOOGLE_API_KEY is not set"; return 1; }
+  engine="$(json_engine)"
+  [ "$engine" != "none" ] || { log "google: jq and python3 are both unavailable"; return 1; }
+  target="$(target_code google)"
+  payload="$(build_google_payload "$engine" "$text" "$target")" || return 1
+  endpoint="${TRANSLATE_GOOGLE_ENDPOINT:-https://translation.googleapis.com}"
+  endpoint="${endpoint%/}"
+  file="$(mktemp "${TMPDIR:-/tmp}/translate.XXXXXX")" || return 1
+  BODY_TMP="$file"
+  if ! http_post "$file" "$endpoint/language/translate/v2" "$payload" \
+      -H 'content-type: application/json' \
+      -H "x-goog-api-key: $key"; then
+    rm -f "$file"; BODY_TMP=""
+    return 1
+  fi
+  out="$(json_extract "$engine" "$file" \
+    '.data.translations[0].translatedText' 'data.translations.0.translatedText')"
+  rm -f "$file"; BODY_TMP=""
+  [ -n "${out//[[:space:]]/}" ] || { log "google: empty translation"; return 1; }
+  html_unescape "$out"
+}
+
+backend_azure() {
+  local text="$1" key region endpoint url target payload file out engine
+  local -a hdr
+  key="$(azure_key)"
+  [ -n "$key" ] || { log "azure: TRANSLATE_AZURE_KEY is not set"; return 1; }
+  engine="$(json_engine)"
+  [ "$engine" != "none" ] || { log "azure: jq and python3 are both unavailable"; return 1; }
+  region="$(azure_region)"
+  target="$(target_code azure)"
+  payload="$(build_azure_payload "$engine" "$text")" || return 1
+  endpoint="${TRANSLATE_AZURE_ENDPOINT:-https://api.cognitive.microsofttranslator.com}"
+  endpoint="${endpoint%/}"
+  url="$endpoint/translate?api-version=3.0&to=$target"
+  hdr=(-H 'content-type: application/json' -H "Ocp-Apim-Subscription-Key: $key")
+  [ -n "$region" ] && hdr+=(-H "Ocp-Apim-Subscription-Region: $region")
+  file="$(mktemp "${TMPDIR:-/tmp}/translate.XXXXXX")" || return 1
+  BODY_TMP="$file"
+  if ! http_post "$file" "$url" "$payload" "${hdr[@]}"; then
+    rm -f "$file"; BODY_TMP=""
+    return 1
+  fi
+  out="$(json_extract "$engine" "$file" \
+    '.[0].translations[0].text' '0.translations.0.text')"
+  rm -f "$file"; BODY_TMP=""
+  [ -n "${out//[[:space:]]/}" ] || { log "azure: empty translation"; return 1; }
+  printf '%s' "$out"
+}
+
+# AWS SigV4 for the Amazon Translate JSON API.
+backend_amazon() {
+  local text="$1" access secret token region endpoint scheme rest host path
+  local target payload content_type amz_target amz_date date_stamp payload_hash
+  local canonical_headers signed_headers canonical_request string_to_sign
+  local cred_scope signature k_date k_region k_service k_signing auth nl
+  local file out engine
+  local -a hdr
+
+  access="${AWS_ACCESS_KEY_ID:-}"
+  secret="${AWS_SECRET_ACCESS_KEY:-}"
+  token="${AWS_SESSION_TOKEN:-}"
+  if [ -z "$access" ] || [ -z "$secret" ]; then
+    log "amazon: AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY are not set"
+    return 1
+  fi
+  command -v openssl >/dev/null 2>&1 || perl_hmac_ok || {
+    log "amazon: openssl or perl (Digest::SHA) is required for SigV4 signing"
+    return 1
+  }
+  engine="$(json_engine)"
+  [ "$engine" != "none" ] || { log "amazon: jq and python3 are both unavailable"; return 1; }
+
+  region="${TRANSLATE_AMAZON_REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}}"
+  target="$(target_code amazon)"
+  payload="$(build_amazon_payload "$engine" "$text" "$target")" || return 1
+
+  endpoint="${TRANSLATE_AMAZON_ENDPOINT:-https://translate.${region}.amazonaws.com}"
+  endpoint="${endpoint%/}"
+  scheme="${endpoint%%://*}"
+  rest="${endpoint#*://}"
+  case "$rest" in
+    */*) host="${rest%%/*}"; path="/${rest#*/}" ;;
+    *)   host="$rest"; path="/" ;;
+  esac
+
+  content_type="application/x-amz-json-1.1"
+  amz_target="AWSShineFrontendService_20170701.TranslateText"
+  amz_date="$(date -u +%Y%m%dT%H%M%SZ)"
+  date_stamp="${amz_date%%T*}"
+  nl=$'\n'
+  payload_hash="$(printf '%s' "$payload" | sha256_hex)"
+  if [ -n "$token" ]; then
+    canonical_headers="content-type:${content_type}${nl}host:${host}${nl}x-amz-date:${amz_date}${nl}x-amz-security-token:${token}${nl}x-amz-target:${amz_target}${nl}"
+    signed_headers="content-type;host;x-amz-date;x-amz-security-token;x-amz-target"
+  else
+    canonical_headers="content-type:${content_type}${nl}host:${host}${nl}x-amz-date:${amz_date}${nl}x-amz-target:${amz_target}${nl}"
+    signed_headers="content-type;host;x-amz-date;x-amz-target"
+  fi
+  canonical_request="POST${nl}${path}${nl}${nl}${canonical_headers}${nl}${signed_headers}${nl}${payload_hash}"
+  cred_scope="${date_stamp}/${region}/translate/aws4_request"
+  string_to_sign="AWS4-HMAC-SHA256${nl}${amz_date}${nl}${cred_scope}${nl}$(printf '%s' "$canonical_request" | sha256_hex)"
+  k_date="$(printf '%s' "$date_stamp" | hmac_text_key "AWS4${secret}")"
+  k_region="$(printf '%s' "$region" | hmac_hex_key "$k_date")"
+  k_service="$(printf 'translate' | hmac_hex_key "$k_region")"
+  k_signing="$(printf 'aws4_request' | hmac_hex_key "$k_service")"
+  signature="$(printf '%s' "$string_to_sign" | hmac_hex_key "$k_signing")"
+  if [ -z "$k_signing" ] || [ -z "$signature" ]; then
+    log "amazon: failed to derive the SigV4 signing key (need openssl -hmac or perl Digest::SHA)"
+    return 1
+  fi
+  auth="AWS4-HMAC-SHA256 Credential=${access}/${cred_scope}, SignedHeaders=${signed_headers}, Signature=${signature}"
+
+  hdr=(-H "content-type: ${content_type}"
+       -H "x-amz-date: ${amz_date}"
+       -H "x-amz-target: ${amz_target}"
+       -H "authorization: ${auth}")
+  [ -n "$token" ] && hdr+=(-H "x-amz-security-token: $token")
+
+  file="$(mktemp "${TMPDIR:-/tmp}/translate.XXXXXX")" || return 1
+  BODY_TMP="$file"
+  if ! http_post "$file" "${scheme}://${host}${path}" "$payload" "${hdr[@]}"; then
+    rm -f "$file"; BODY_TMP=""
+    return 1
+  fi
+  out="$(json_extract "$engine" "$file" '.TranslatedText' 'TranslatedText')"
+  rm -f "$file"; BODY_TMP=""
+  [ -n "${out//[[:space:]]/}" ] || { log "amazon: empty translation"; return 1; }
+  printf '%s' "$out"
+}
+
+# Machine-translation backends get code blocks masked out before the request
+# and restored afterwards, so fenced code survives byte-for-byte.
+translate_masked() {
+  local backend="$1" text="$2" dir protected raw restored
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/translate-code.XXXXXX")" || return 1
+  protected="$(mask_code_blocks "$dir" "$text")" || { rm -rf "$dir"; return 1; }
+  case "$backend" in
+    google) raw="$(backend_google "$protected")" || raw="" ;;
+    azure)  raw="$(backend_azure "$protected")" || raw="" ;;
+    amazon) raw="$(backend_amazon "$protected")" || raw="" ;;
+    *)      raw="" ;;
+  esac
+  if [ -z "${raw//[[:space:]]/}" ]; then
+    rm -rf "$dir"
+    return 1
+  fi
+  restored="$(unmask_code_blocks "$dir" "$raw")"
+  rm -rf "$dir"
+  printf '%s' "$restored"
+}
+
 
 backend_api() {
   local text="$1"
@@ -531,9 +991,10 @@ backend_claude() {
 }
 
 run_backend() {
-  case "$1" in
+  case "$(normalize_backend "$1")" in
     api)      backend_api "$2" ;;
     claude)   backend_claude "$2" ;;
+    google|azure|amazon) translate_masked "$(normalize_backend "$1")" "$2" ;;
     passthru) printf '%s' "$2" ;;
     *)        return 1 ;;
   esac
@@ -616,9 +1077,27 @@ fi
 TEXT_BYTES="$(text_bytes "$TEXT")"
 CHOSEN="$(resolve_backend)"
 MODEL=""
-if [ "$CHOSEN" = "api" ]; then MODEL="$(pick_model)"; fi
+case "$CHOSEN" in
+  api)    MODEL="$(pick_model)" ;;
+  google) MODEL="google-translate-v2" ;;
+  azure)  MODEL="azure-translator-v3" ;;
+  amazon) MODEL="amazon-translate" ;;
+esac
+
+# Machine-translation APIs have per-request limits well below the default
+# 128 KiB chunk size. Cap chunking when the user did not set TRANSLATE_MAX_BYTES.
+# Byte counts bound character counts, so these are safe upper bounds:
+# amazon 5,000 bytes; google 30,000 chars; azure 50,000 chars.
+if [ -z "${TRANSLATE_MAX_BYTES:-}" ]; then
+  case "$CHOSEN" in
+    amazon) [ "$MAX_BYTES" -gt 4500 ] && MAX_BYTES=4500 ;;
+    google) [ "$MAX_BYTES" -gt 29000 ] && MAX_BYTES=29000 ;;
+    azure)  [ "$MAX_BYTES" -gt 49000 ] && MAX_BYTES=49000 ;;
+  esac
+fi
 
 CACHE_FILE=""
+KEY=""
 CACHED=0
 OUT=""
 FAIL_REASON=""
@@ -630,10 +1109,12 @@ if [ "$MAX_BYTES" -gt 0 ] && [ "$TEXT_BYTES" -gt "$MAX_BYTES" ]; then
     FAIL_REASON="input of $TEXT_BYTES bytes could not be split into translatable chunks"
   fi
 else
-  if [ "$CACHE_ENABLED" != "0" ] && command -v sha256sum >/dev/null 2>&1; then
+  if [ "$CACHE_ENABLED" != "0" ] && [ "$(hash_engine)" != "none" ]; then
     KEY="$(printf '%s\x1f%s\x1f%s\x1f%s\x1f%s' \
-      "$PROTOCOL_VERSION" "$CHOSEN" "$MODEL" "$TARGET" "$TEXT" | sha256sum | awk '{print $1}')"
-    CACHE_FILE="$CACHE_DIR/$KEY.txt"
+      "$PROTOCOL_VERSION" "$CHOSEN" "$MODEL" "$TARGET" "$TEXT" | sha256_hex || true)"
+    [ -n "$KEY" ] && CACHE_FILE="$CACHE_DIR/$KEY.txt"
+  fi
+  if [ -n "$CACHE_FILE" ]; then
     NOW="$(date +%s)"
     MTIME="$(file_mtime "$CACHE_FILE")"
     if [ -s "$CACHE_FILE" ] && [ "$MTIME" -gt 0 ] &&
@@ -655,7 +1136,9 @@ else
 fi
 
 # Quality guards (§4.3.5). passthru mirrors the source by design, so it is exempt.
-if [ -n "${OUT//[[:space:]]/}" ] && { [ "$CHOSEN" = "api" ] || [ "$CHOSEN" = "claude" ]; }; then
+GUARD=0
+case "$CHOSEN" in api|claude|google|azure|amazon) GUARD=1 ;; esac
+if [ -n "${OUT//[[:space:]]/}" ] && [ "$GUARD" = "1" ]; then
   if ! quality_ok "$TEXT" "$OUT"; then
     log "quality guard: code blocks changed"
     OUT=""
@@ -675,7 +1158,7 @@ if [ -z "${OUT//[[:space:]]/}" ]; then
   else
     case "$CHOSEN" in
       none|off)
-        printf 'TRANSLATE_FAILED: no translation backend available. Configure ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN, install the claude CLI, or set TRANSLATE_BACKEND.\n' ;;
+        printf 'TRANSLATE_FAILED: no translation backend available. Configure ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN, TRANSLATE_GOOGLE_API_KEY, TRANSLATE_AZURE_KEY, AWS credentials, install the claude CLI, or set TRANSLATE_BACKEND.\n' ;;
       *)
         printf 'TRANSLATE_FAILED: backend "%s" did not return a usable translation (see TRANSLATE_DEBUG=1 for details).\n' "$CHOSEN" ;;
     esac

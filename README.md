@@ -16,7 +16,7 @@ commands/translate.md          command template: inline shell + state branches +
 scripts/translate.sh           language detection → cache → backend → protocol output
       │
       ▼
-api | claude | passthru        translation backends
+api | claude | google | azure | amazon | passthru   translation backends
 ```
 
 - Language detection runs locally (Unicode script statistics): no network, no cost;
@@ -30,8 +30,10 @@ api | claude | passthru        translation backends
 | Dependency | Purpose | Required |
 |---|---|---|
 | bash | Script runtime | Yes |
-| curl | Call `/v1/messages` | For the `api` backend |
-| jq or python3 | Build/parse JSON | At least one for the `api` backend |
+| curl | Call the translation API | For the `api` / `google` / `azure` / `amazon` backends |
+| jq or python3 | Build/parse JSON | At least one for the `api` / `google` / `azure` / `amazon` backends |
+| openssl or perl | AWS SigV4 signing | For the `amazon` backend (perl's core `Digest::SHA` covers macOS LibreSSL) |
+| sha256sum, shasum, or openssl | Cache keys | Any one; the cache is disabled when none is present |
 | perl | Precise Unicode script detection | Recommended; falls back to a coarse non-ASCII check |
 | claude CLI | Fallback backend when no API key is available | Optional |
 | python3 | Local mock servers in the test suite | Tests only |
@@ -57,6 +59,31 @@ Override with `CLAUDE_COMMANDS_DIR`, `CLAUDE_TRANSLATE_DIR`, or `TRANSLATE_CACHE
 3. runs an empty-input self-check (must return `TRANSLATE_EMPTY`).
 
 Restart the Claude Code session after installing.
+
+### Platforms
+
+| Platform | Installer | Notes |
+|---|---|---|
+| Linux | `./install.sh` | Reference platform; CI runs the full suite |
+| macOS | `./install.sh` | `/bin/bash` is 3.2 (the scripts stay 3.2-compatible); no `sha256sum`, so `shasum` is used for cache keys; LibreSSL rejects `-macopt hexkey:`, so SigV4 falls back to perl |
+| Windows | `install.ps1` (native) or `bash install.sh` in Git Bash | Requires Git for Windows because the command runs `bash "$HOME/..."`; install a JSON engine (`jq` or `python3`) and you are set |
+
+On Windows, the native installer mirrors `install.sh` one-to-one:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1              # global
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Project     # command only
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   # remove
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
+```
+
+Both installers strip CRLF while copying (a `core.autocrlf=true` checkout would otherwise
+break the shebang and the heredoc terminators) and warn about a missing JSON engine or hash
+tool instead of failing. `.gitattributes` keeps the repository LF on every platform.
+
+Paths passed to `CLAUDE_TRANSLATE_DIR` are substituted into a double-quoted bash command, so
+they must not contain `"`, `$`, `` ` `` or newlines. Use forward slashes on Windows
+(`/c/Users/you/.claude/scripts`); `install.ps1` converts `C:\...` paths for you.
 
 ### Install as a plugin (distribution and auto-update)
 
@@ -138,9 +165,14 @@ TRANSLATE_CACHE_TTL=604800
 
 | Variable | Default | Description |
 |---|---|---|
-| `TRANSLATE_BACKEND` | `auto` | `api \| claude \| passthru \| none \| auto` |
+| `TRANSLATE_BACKEND` | `auto` | `api \| claude \| google \| azure \| amazon \| passthru \| none \| auto` |
 | `TRANSLATE_TO` | `English` | Target language |
 | `TRANSLATE_MODEL` | empty | Override the API model (default `claude-haiku-4-5`) |
+| `TRANSLATE_GOOGLE_API_KEY` | empty | Google Cloud Translation API key (`GOOGLE_TRANSLATE_API_KEY` also works) |
+| `TRANSLATE_AZURE_KEY` | empty | Azure Translator subscription key (`AZURE_TRANSLATOR_KEY` also works) |
+| `TRANSLATE_AZURE_REGION` | empty | Azure Translator region (required for multi-service resources) |
+| `TRANSLATE_AMAZON_REGION` | see above | AWS region for Amazon Translate |
+| `TRANSLATE_AMAZON_AUTO` | `0` | Let `auto` select `amazon` when AWS credentials are present |
 | `TRANSLATE_TIMEOUT` | `25` | Per-request timeout in seconds; one retry on failure |
 | `TRANSLATE_MAX_TOKENS` | `4096` | Translation length cap |
 | `TRANSLATE_MAX_BYTES` | `131072` | Split input into paragraph chunks above this size; `0` disables |
@@ -161,8 +193,13 @@ TRANSLATE_CACHE_TTL=604800
 With `TRANSLATE_BACKEND=auto`:
 
 1. `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` is set → `api`
-2. otherwise, a `claude` CLI is available → `claude`
-3. otherwise `none` (emits `TRANSLATE_FAILED`)
+2. `TRANSLATE_GOOGLE_API_KEY` (or `GOOGLE_TRANSLATE_API_KEY`) is set → `google`
+3. `TRANSLATE_AZURE_KEY` (or `AZURE_TRANSLATOR_KEY`) is set → `azure`
+4. `TRANSLATE_AMAZON_AUTO=1` and AWS credentials are set → `amazon`
+5. otherwise, a `claude` CLI is available → `claude`
+6. otherwise `none` (emits `TRANSLATE_FAILED`)
+
+Amazon is opt-in for auto-selection because `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` are often present for unrelated reasons; use `--backend amazon` or set `TRANSLATE_AMAZON_AUTO=1`.
 
 ### `api` backend
 
@@ -180,9 +217,56 @@ timeout "$TRANSLATE_TIMEOUT" claude -p "$text" --tools "" --append-system-prompt
 
 `--tools ""` disables every tool in the nested session so it cannot touch project files. This backend starts slowly and consumes session quota; use it only when no API key is available.
 
+### `google` backend
+
+Google Cloud Translation (Basic/v2), API-key auth:
+
+```bash
+TRANSLATE_GOOGLE_API_KEY=... translate.sh --backend google "你好"
+```
+
+- Endpoint: `POST {TRANSLATE_GOOGLE_ENDPOINT}/language/translate/v2`, default `https://translation.googleapis.com`
+- Auth: `x-goog-api-key` header (`TRANSLATE_GOOGLE_API_KEY` or `GOOGLE_TRANSLATE_API_KEY`)
+- Source language is auto-detected; `TRANSLATE_TO` is mapped to a Google code (`Chinese` → `zh-CN`, `Japanese` → `ja`, …)
+- The API's HTML entities in `translatedText` are decoded
+
+### `azure` backend
+
+Microsoft Azure Translator (v3):
+
+```bash
+TRANSLATE_AZURE_KEY=... TRANSLATE_AZURE_REGION=eastus translate.sh --backend azure "你好"
+```
+
+- Endpoint: `POST {TRANSLATE_AZURE_ENDPOINT}/translate?api-version=3.0&to=<code>`, default `https://api.cognitive.microsofttranslator.com`
+- Auth: `Ocp-Apim-Subscription-Key`; `TRANSLATE_AZURE_REGION` adds `Ocp-Apim-Subscription-Region` (required for multi-service resources, optional for a single-service Translator resource)
+- Aliases: `AZURE_TRANSLATOR_KEY`, `AZURE_TRANSLATOR_REGION`
+- Source language is auto-detected; `Chinese` maps to `zh-Hans`
+
+### `amazon` backend
+
+Amazon Translate with AWS Signature Version 4 (computed with `openssl`, with a `perl` `Digest::SHA` fallback for LibreSSL/macOS):
+
+```bash
+AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+  translate.sh --backend amazon "你好"
+```
+
+- Endpoint: `POST https://translate.<region>.amazonaws.com/`, target `AWSShineFrontendService_20170701.TranslateText`
+- Credentials: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`
+- Region: `TRANSLATE_AMAZON_REGION`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else `us-east-1`
+- `TRANSLATE_AMAZON_ENDPOINT` overrides the endpoint (self-hosted gateway or tests)
+- `SourceLanguageCode` is always `auto`
+- Needs the `translate:TranslateText` IAM permission
+- The API accepts at most 5,000 bytes per request; when `TRANSLATE_MAX_BYTES` is unset the script caps chunks at 4,500 bytes (Google 29,000, Azure 49,000)
+
+### Machine-translation code protection
+
+The `google`, `azure` and `amazon` backends mask fenced code blocks with `[[CT_CODE_n]]` placeholders before the request and restore them byte-for-byte afterwards. If the provider damages a placeholder or a block, the quality guard below turns the result into `TRANSLATE_FAILED` instead of returning mangled code.
+
 ### Quality guards
 
-After the `api` / `claude` backend returns, the script checks that:
+After any remote backend (`api`, `claude`, `google`, `azure`, `amazon`) returns, the script checks that:
 
 - fenced code blocks keep the same count and byte-identical content;
 - the translation is not still dominated by the source language (proper nouns and quotations excepted).
@@ -254,7 +338,7 @@ Do not expose the proxy to the public internet.
 
 ## Security and privacy
 
-- With the `api` / `claude` backend, **the original text is sent to the corresponding service**. For confidential prompts, set `TRANSLATE_BACKEND=none` (and handle translation yourself) or point `ANTHROPIC_BASE_URL` at a self-hosted Anthropic-compatible gateway; this project has no local-model backend.
+- With a remote backend (`api`, `claude`, `google`, `azure`, `amazon`), **the original text is sent to the corresponding service**. For confidential prompts, set `TRANSLATE_BACKEND=none` (and handle translation yourself) or point the backend at a self-hosted gateway (`ANTHROPIC_BASE_URL`, `TRANSLATE_GOOGLE_ENDPOINT`, `TRANSLATE_AZURE_ENDPOINT`, `TRANSLATE_AMAZON_ENDPOINT`); this project has no local-model backend.
 - The command template's heredoc delimiter is generated randomly at install time; the script refuses input that contains a leftover delimiter marker (fail-safe).
 - The script rejects input containing unexpected control characters so a truncated heredoc is never processed.
 - Diagnostics go to stderr only; nothing is logged by default; cache files are permission-restricted.
@@ -264,8 +348,11 @@ Do not expose the proxy to the public internet.
 
 | Symptom | Fix |
 |---|---|
-| `TRANSLATE_FAILED: no translation backend available` | Configure an API key / `ANTHROPIC_BASE_URL`, install the `claude` CLI, or set `TRANSLATE_DEBUG=1` for details |
+| `TRANSLATE_FAILED: no translation backend available` | Configure an API key / provider credentials, install the `claude` CLI, or set `TRANSLATE_DEBUG=1` for details |
 | API returns 401/403 | Check the key and the `ANTHROPIC_AUTH_TOKEN` type; some subscription OAuth tokens cannot call the API directly — use an API key or the `claude` backend |
+| Google returns 403 / `PERMISSION_DENIED` | Enable the Cloud Translation API on the project and use an API key that may call it |
+| Azure returns 401 | Check `TRANSLATE_AZURE_KEY`; for multi-service resources also set `TRANSLATE_AZURE_REGION` |
+| Amazon returns 403 | Check the IAM user has `translate:TranslateText`, the region is correct, and the server clock is accurate (SigV4 allows a small skew) |
 | API returns 404 | The model id does not exist; set `TRANSLATE_MODEL` to a model your gateway supports |
 | `jq: error while loading shared libraries` | The system jq is unusable; the script automatically falls back to python3, no action needed |
 | English prompts are still translated | Check whether the 10% non-Latin threshold was crossed, or inspect the decision with `--detect` |
@@ -280,7 +367,7 @@ bash tests/test-translate.sh          # unit/contract/installer/mock-backend tes
 bash tests/test-translate.sh --live   # also calls the real backend (needs working credentials)
 ```
 
-Coverage: protocol, language-detection matrix, special characters and heredoc handling, cache key/TTL/permissions, configuration precedence, input integrity, long-input chunking, installer random delimiter and path rewriting, uninstall/`--purge`, local HTTP mocks (normal/empty/401/429/500/slow/non-JSON/quality guards), statistics recording and summary, auto-translation hook, plugin manifest validation, and proxy rewriting.
+Coverage: protocol, language-detection matrix, special characters and heredoc handling, cache key/TTL/permissions, configuration precedence, input integrity, long-input chunking, installer random delimiter and path rewriting, uninstall/`--purge`, portability (CRLF checkouts, backslash path rejection, PowerShell installer), local HTTP mocks (normal/empty/401/429/500/slow/non-JSON/quality guards), statistics recording and summary, auto-translation hook, plugin manifest validation, and proxy rewriting.
 
 Static checks and CI:
 
@@ -288,7 +375,10 @@ Static checks and CI:
 shellcheck scripts/translate.sh scripts/on-prompt-submit.sh install.sh tests/test-translate.sh
 ```
 
-CI configuration: `.github/workflows/ci.yml`.
+CI configuration: `.github/workflows/ci.yml`. The `lint` job runs shellcheck, syntax checks and
+plugin validation on Ubuntu; `test` runs the full suite on Ubuntu and macOS (covering bash 3.2,
+the missing-`sha256sum` fallback and LibreSSL); `windows` runs syntax checks, a portable subset of
+the suite, and smoke tests for both installers under Git Bash.
 
 ## Known limitations
 

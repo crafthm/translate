@@ -95,6 +95,9 @@ Claude Code 的模型与工具生态以英文为主。中文（或其他非英�
 ┌─────────────────────────────────────────────┐
 │ Backend：                                    │
 │  api      Anthropic /v1/messages             │
+│  google   Google Cloud Translation v2        │
+│  azure    Microsoft Azure Translator v3      │
+│  amazon   Amazon Translate（SigV4）           │
 │  claude   本地 claude CLI（嵌套调用）          │
 │  passthru 调试直通                            │
 └─────────────────────────────────────────────┘
@@ -289,8 +292,13 @@ translate(text, target) -> translated_text
 `TRANSLATE_BACKEND=auto` 时：
 
 1. 存在 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` → `api`
-2. 否则存在 `claude` CLI → `claude`
-3. 否则 `none`（输出 `TRANSLATE_FAILED`）
+2. 存在 `TRANSLATE_GOOGLE_API_KEY` / `GOOGLE_TRANSLATE_API_KEY` → `google`
+3. 存在 `TRANSLATE_AZURE_KEY` / `AZURE_TRANSLATOR_KEY` → `azure`
+4. `TRANSLATE_AMAZON_AUTO=1` 且存在 AWS 凭证 → `amazon`
+5. 否则存在 `claude` CLI → `claude`
+6. 否则 `none`（输出 `TRANSLATE_FAILED`）
+
+AWS 凭证（`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`）常因其他用途存在，因此 `amazon` 默认不参与 auto，需显式指定 `--backend amazon` 或设置 `TRANSLATE_AMAZON_AUTO=1`。
 
 #### 4.3.3 `api` 后端（首选）
 
@@ -337,6 +345,8 @@ timeout 25 claude -p "$text" --append-system-prompt "$(system_prompt)"
 - 译文不得大段残留源语言（专有名词、引用除外）；
 - 不满足时不静默采用劣化译文，而是返回 `TRANSLATE_FAILED`，由命令层降级处理。
 
+`google` / `azure` / `amazon` 是机器翻译 API，不理解「不要翻译代码」的提示词，因此脚本在请求前用 `[[CT_CODE_n]]` 占位符替换围栏代码块并保存原文，返回后逐字节还原。占位符或代码块被服务改写时，上述围栏校验失败，按 `TRANSLATE_FAILED` 处理。
+
 #### 4.3.6 翻译提示词（system）
 
 ```text
@@ -362,6 +372,26 @@ Rules:
 - 设置 `TRANSLATE_MAX_BYTES`（默认 128 KiB）；
 - 超过上限时按 Markdown 结构分块（标题/空行边界）翻译后拼接；
 - 不做静默截断；超限且无法分块时返回 `TRANSLATE_FAILED` 并说明原因。
+
+#### 4.3.8 云翻译后端（google / azure / amazon）
+
+统一接口仍为 `translate(text, target) -> translated_text`；三者都需要 `curl` 与 `jq`/`python3` 之一，`amazon` 还需要 `openssl`（或 `perl` 的 `Digest::SHA`）做 SigV4 签名。
+
+| 后端 | 端点 | 鉴权 | 响应解析 |
+|---|---|---|---|
+| `google` | `POST {TRANSLATE_GOOGLE_ENDPOINT}/language/translate/v2` | `x-goog-api-key` | `data.translations[0].translatedText`（HTML 实体需解码） |
+| `azure` | `POST {TRANSLATE_AZURE_ENDPOINT}/translate?api-version=3.0&to=<code>` | `Ocp-Apim-Subscription-Key` + 可选 `Ocp-Apim-Subscription-Region` | `[0].translations[0].text` |
+| `amazon` | `POST https://translate.<region>.amazonaws.com/` | AWS SigV4（`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/可选 `AWS_SESSION_TOKEN`） | `TranslatedText` |
+
+要点：
+
+- 目标语言由 `TRANSLATE_TO` 映射：通用码经 `target_code` 转换为各服务方言（`zh` → Google `zh-CN`、Azure `zh-Hans`、Amazon `zh`；`zh-tw` → `zh-TW` / `zh-Hant`）；
+- 源语言均交给服务自动检测（Amazon 固定 `SourceLanguageCode=auto`）；
+- Amazon 请求头 `X-Amz-Target: AWSShineFrontendService_20170701.TranslateText`，`Content-Type: application/x-amz-json-1.1`；
+- SigV4 的规范化请求、签名密钥链与 `Authorization` 头由脚本用 `openssl` 计算，端点可用 `TRANSLATE_*_ENDPOINT` 覆盖（自建网关/测试）；
+- 三者均属机器翻译，代码块采用 §4.3.5 的占位符保护；
+- 各服务单次请求上限远低于默认 128 KiB：未显式设置 `TRANSLATE_MAX_BYTES` 时按 amazon 4,500 字节、google 29,000 字节、azure 49,000 字节分块（字节数是字符数的上界）；
+- 失败重试、超时、缓存键（后端 + 模型标签 + 目标语言 + 文本）与 `api` 后端一致。
 
 ### 4.4 输出协议
 
@@ -419,9 +449,15 @@ ORIGINAL>>>
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `TRANSLATE_BACKEND` | `auto` | `api \| claude \| passthru \| none` |
-| `TRANSLATE_TO` | `English` | 目标语言（保留扩展） |
+| `TRANSLATE_BACKEND` | `auto` | `api \| claude \| google \| azure \| amazon \| passthru \| none \| auto` |
+| `TRANSLATE_TO` | `English` | 目标语言（名称或语言码） |
 | `TRANSLATE_MODEL` | 空 | 覆盖 API 模型 |
+| `TRANSLATE_GOOGLE_API_KEY` | 空 | Google Cloud Translation API key（别名 `GOOGLE_TRANSLATE_API_KEY`） |
+| `TRANSLATE_AZURE_KEY` | 空 | Azure Translator 订阅 key（别名 `AZURE_TRANSLATOR_KEY`） |
+| `TRANSLATE_AZURE_REGION` | 空 | Azure 订阅区域（别名 `AZURE_TRANSLATOR_REGION`） |
+| `TRANSLATE_AMAZON_REGION` | `AWS_REGION`/`us-east-1` | Amazon Translate 区域 |
+| `TRANSLATE_AMAZON_AUTO` | `0` | 允许 auto 选择 amazon |
+| `TRANSLATE_GOOGLE_ENDPOINT` / `TRANSLATE_AZURE_ENDPOINT` / `TRANSLATE_AMAZON_ENDPOINT` | 官方端点 | 端点覆盖（自建网关/测试） |
 | `TRANSLATE_TIMEOUT` | `25` | 秒 |
 | `TRANSLATE_MAX_TOKENS` | `4096` | 译文长度上限 |
 | `TRANSLATE_MAX_BYTES` | `131072` | 输入上限 |
@@ -478,8 +514,8 @@ ORIGINAL>>>
 
 ### 6.2 数据流向
 
-- 使用 `api` / `claude` 后端时，prompt 原文会发送到对应服务；
-- 需要保密的场景：设置 `TRANSLATE_BACKEND=none` 禁用自动翻译（由用户自行处理），或指向自建的 Anthropic 兼容网关；本方案不包含本地模型后端。
+- 使用 `api` / `claude` / `google` / `azure` / `amazon` 后端时，prompt 原文会发送到对应服务；
+- 需要保密的场景：设置 `TRANSLATE_BACKEND=none` 禁用自动翻译（由用户自行处理），或把各后端指向自建网关（`ANTHROPIC_BASE_URL`、`TRANSLATE_GOOGLE_ENDPOINT`、`TRANSLATE_AZURE_ENDPOINT`、`TRANSLATE_AMAZON_ENDPOINT`）；本方案不包含本地模型后端。
 - 默认不记录日志；诊断仅在 `TRANSLATE_DEBUG=1` 时写 stderr；
 - 缓存落盘，权限收紧到 `0600`；共享机器可 `TRANSLATE_CACHE=0`。
 

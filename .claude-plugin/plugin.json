@@ -1,7 +1,7 @@
 {
   "name": "prompt-translate",
   "displayName": "Prompt Translate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Translate non-English prompts into English, show the translation, then execute the English version.",
   "author": {
     "name": "turbosnail"

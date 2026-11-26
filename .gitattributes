@@ -1,0 +1,19 @@
+# Normalize line endings on checkout so the bash scripts and the command
+# template never arrive with CRLF: a CRLF shebang or heredoc terminator breaks
+# every install on Windows (core.autocrlf=true is the default there).
+* text=auto eol=lf
+
+# Explicit, so a later narrowing of the global rule cannot reintroduce CRLF in
+# the shell scripts or the PowerShell installer.
+*.sh   text eol=lf
+*.ps1  text eol=lf
+
+# Windows-native wrappers keep their CRLF.
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+
+# Future binary assets.
+*.png  binary
+*.jpg  binary
+*.gif  binary
+*.ico  binary

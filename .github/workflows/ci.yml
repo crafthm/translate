@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,7 +17,11 @@ jobs:
         run: shellcheck scripts/translate.sh scripts/on-prompt-submit.sh install.sh tests/test-translate.sh
 
       - name: Syntax check
-        run: bash -n scripts/translate.sh && bash -n scripts/on-prompt-submit.sh && bash -n install.sh && bash -n tests/test-translate.sh
+        run: |
+          bash -n scripts/translate.sh
+          bash -n scripts/on-prompt-submit.sh
+          bash -n install.sh
+          bash -n tests/test-translate.sh
 
       - name: Python syntax
         run: python3 -m py_compile proxy/translate_proxy.py
@@ -27,5 +31,113 @@ jobs:
           npm install -g @anthropic-ai/claude-code
           claude plugin validate --strict .
 
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          bash --version | head -n 1
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "sha256sum: $(sha256sum --version 2>/dev/null | head -n 1)"
+          else
+            echo "sha256sum: absent (shasum/openssl fallback expected)"
+          fi
+          command -v shasum >/dev/null 2>&1 && echo "shasum: present" || echo "shasum: absent"
+          openssl version 2>/dev/null || echo "openssl: absent"
+          perl -v 2>/dev/null | sed -n '2p' || echo "perl: absent"
+
+      - name: Checkout left CRLF behind
+        run: |
+          if git ls-files --eol -- '*.sh' '*.md' '*.json' '*.yml' | grep -v 'i/lf'; then
+            echo "::error::tracked text files with CRLF in the index or worktree"
+            exit 1
+          fi
+
       - name: Tests
         run: bash tests/test-translate.sh
+
+  windows:
+    name: test (windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          bash --version | head -n 1
+          perl -v 2>/dev/null | sed -n '2p' || echo "perl: absent"
+          command -v sha256sum >/dev/null 2>&1 && echo "sha256sum: present" || echo "sha256sum: absent"
+
+      - name: Syntax check
+        run: |
+          bash -n scripts/translate.sh
+          bash -n scripts/on-prompt-submit.sh
+          bash -n install.sh
+          bash -n tests/test-translate.sh
+
+      # Git Bash is close to POSIX but not identical (exec-bit and permission
+      # assertions in the suite are Linux/macOS-shaped), so Windows runs the
+      # behaviours the installer depends on rather than the whole suite.
+      - name: Portable behaviour subset
+        run: |
+          set -e
+          out="$(printf '' | bash scripts/translate.sh)"
+          case "$out" in TRANSLATE_EMPTY*) ;; *) echo "empty input: $out"; exit 1 ;; esac
+
+          out="$(printf 'hello world' | bash scripts/translate.sh)"
+          case "$out" in TRANSLATE_SKIPPED*) ;; *) echo "ascii skip: $out"; exit 1 ;; esac
+
+          out="$(printf '你好，世界' | TRANSLATE_BACKEND=passthru TRANSLATE_FORCE=1 TRANSLATE_CACHE=0 bash scripts/translate.sh --meta)"
+          case "$out" in
+            TRANSLATE_META*'<<<TRANSLATION'*) ;;
+            *) echo "meta: $out"; exit 1 ;;
+          esac
+
+          cache="$RUNNER_TEMP/cache-win"
+          printf '缓存键测试' | TRANSLATE_BACKEND=passthru TRANSLATE_FORCE=1 TRANSLATE_CACHE_DIR="$cache" bash scripts/translate.sh >/dev/null
+          ls "$cache"/*.txt >/dev/null || { echo "cache file missing"; exit 1; }
+
+      - name: Bash installer smoke test
+        run: |
+          set -e
+          tmp="$RUNNER_TEMP/bash-install"
+          CLAUDE_COMMANDS_DIR="$tmp/cmds" CLAUDE_TRANSLATE_DIR="$tmp/scripts" bash install.sh > /dev/null
+          test -f "$tmp/cmds/translate.md"
+          grep -qF -- "$tmp/scripts/translate.sh" "$tmp/cmds/translate.md"
+          if grep -q "$(printf '\r')" "$tmp/cmds/translate.md"; then
+            echo "CRLF in the rendered command"; exit 1
+          fi
+          out="$(printf '' | bash "$tmp/scripts/translate.sh")"
+          case "$out" in TRANSLATE_EMPTY*) ;; *) echo "installed script: $out"; exit 1 ;; esac
+
+      - name: PowerShell installer smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CLAUDE_COMMANDS_DIR = Join-Path $env:RUNNER_TEMP 'ps-cmds'
+          $env:CLAUDE_TRANSLATE_DIR = Join-Path $env:RUNNER_TEMP 'ps-scripts'
+          ./install.ps1
+
+          $cmd = Join-Path $env:CLAUDE_COMMANDS_DIR 'translate.md'
+          if (-not (Test-Path -LiteralPath $cmd)) { throw 'translate.md was not installed' }
+          $md = Get-Content -Raw -LiteralPath $cmd
+          if ($md -notmatch '__CLAUDE_TRANSLATE_EOF_[0-9a-f]+__') { throw 'random delimiter missing' }
+          if ($md -notmatch 'ps-scripts/translate\.sh') { throw 'script path was not rewritten to a bash path' }
+          if ($md -match "`r") { throw 'CRLF survived rendering' }
+
+          ./install.ps1 -Uninstall
+          if (Test-Path -LiteralPath $cmd) { throw 'uninstall did not remove the command' }
+          if (Test-Path -LiteralPath $env:CLAUDE_TRANSLATE_DIR) { throw 'uninstall did not remove the script directory' }
