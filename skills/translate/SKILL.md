@@ -3,6 +3,7 @@ name: translate
 description: Translate a non-English prompt into English, show the translation, then execute the English version. Use when the user asks to translate a prompt before acting on it.
 argument-hint: <prompt to translate and execute>
 allowed-tools: Bash(bash:*)
+disable-model-invocation: true
 ---
 下面这段是用户提示词的自动语言检测与英文翻译，内容位于 <<<TRANSLATE_OUTPUT 与 TRANSLATE_OUTPUT>>> 之间：
 
@@ -14,7 +15,7 @@ TRANSLATE_OUTPUT>>>
 
 按顺序判断并执行下面的规则：
 
-1. 若块内容以 `TRANSLATE_EMPTY` 开头：用户没有提供提示词。只回复一句简短说明，提示使用 `/prompt-translate:translate <提示词>`，不要做其他事。
+1. 若块内容以 `TRANSLATE_EMPTY` 开头：用户没有提供提示词。只回复一句简短说明，提示使用 `/prompt:translate <提示词>`，不要做其他事。
 
 2. 若块内容以 `TRANSLATE_SKIPPED` 开头：原文已是英文（或无需翻译），跳过翻译展示。直接执行标记之后的原文。
 

@@ -1040,10 +1040,10 @@ else
   bad "skill handles META output and displays the detected language" "TRANSLATE_META + detected:" "not found"
 fi
 
-if grep -q '"name": "prompt-translate"' "$PLUGIN"; then
+if grep -q '"name": "prompt"' "$PLUGIN"; then
   ok "plugin manifest has a non-reserved name"
 else
-  bad "plugin manifest has a non-reserved name" '"name": "prompt-translate"' "$(cat "$PLUGIN" 2>/dev/null)"
+  bad "plugin manifest has a non-reserved name" '"name": "prompt"' "$(cat "$PLUGIN" 2>/dev/null)"
 fi
 
 if grep -q '"commands": \[\]' "$PLUGIN"; then
@@ -1068,6 +1068,12 @@ if grep -q 'on-prompt-submit.sh' "$ROOT/hooks/hooks.json"; then
   ok "hooks.json registers the auto-translate hook"
 else
   bad "hooks.json registers the auto-translate hook" "on-prompt-submit.sh" "not found"
+fi
+
+if grep -q 'on-session-start.sh' "$ROOT/hooks/hooks.json"; then
+  ok "hooks.json registers the bare /translate installer"
+else
+  bad "hooks.json registers the bare /translate installer" "on-session-start.sh" "not found"
 fi
 
 if command -v claude >/dev/null 2>&1; then

@@ -14,14 +14,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
       - name: Shellcheck
-        run: shellcheck scripts/translate.sh scripts/on-prompt-submit.sh install.sh tests/test-translate.sh
+        run: shellcheck scripts/translate.sh scripts/on-prompt-submit.sh scripts/on-session-start.sh scripts/install-target.sh install.sh tests/test-translate.sh tests/test-adapters.sh
 
       - name: Syntax check
         run: |
           bash -n scripts/translate.sh
           bash -n scripts/on-prompt-submit.sh
+          bash -n scripts/on-session-start.sh
+          bash -n scripts/install-target.sh
           bash -n install.sh
           bash -n tests/test-translate.sh
+          bash -n tests/test-adapters.sh
 
       - name: Python syntax
         run: python3 -m py_compile proxy/translate_proxy.py
@@ -30,6 +33,22 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code
           claude plugin validate --strict .
+
+      - name: Plugin assets in sync
+        run: |
+          cmp scripts/translate.sh plugins/codex/scripts/translate.sh
+          cmp scripts/on-prompt-submit.sh plugins/codex/scripts/on-prompt-submit.sh
+          python3 - <<'PY'
+          import json
+          for path in (
+              ".claude-plugin/plugin.json",
+              ".claude-plugin/marketplace.json",
+              "plugins/codex/.codex-plugin/plugin.json",
+              ".agents/plugins/marketplace.json",
+          ):
+              with open(path) as fh:
+                  json.load(fh)
+          PY
 
   test:
     name: test (${{ matrix.os }})
@@ -64,7 +83,9 @@ jobs:
           fi
 
       - name: Tests
-        run: bash tests/test-translate.sh
+        run: |
+          bash tests/test-translate.sh
+          bash tests/test-adapters.sh
 
   windows:
     name: test (windows)
@@ -85,8 +106,11 @@ jobs:
         run: |
           bash -n scripts/translate.sh
           bash -n scripts/on-prompt-submit.sh
+          bash -n scripts/on-session-start.sh
+          bash -n scripts/install-target.sh
           bash -n install.sh
           bash -n tests/test-translate.sh
+          bash -n tests/test-adapters.sh
 
       # Git Bash is close to POSIX but not identical (exec-bit and permission
       # assertions in the suite are Linux/macOS-shaped), so Windows runs the
@@ -122,6 +146,29 @@ jobs:
           fi
           out="$(printf '' | bash "$tmp/scripts/translate.sh")"
           case "$out" in TRANSLATE_EMPTY*) ;; *) echo "installed script: $out"; exit 1 ;; esac
+
+      - name: Adapter installer smoke test
+        run: |
+          set -e
+          tmp="$(cygpath -u "$RUNNER_TEMP")/adapters"
+          export TRANSLATE_INSTALL_DIR="$tmp/data"
+          export OPENCODE_DIR="$tmp/opencode"
+          export CODEX_HOME="$tmp/codex"
+          export PI_CODING_AGENT_DIR="$tmp/pi"
+          export PI_SKILLS_DIR="$tmp/pi-skills"
+          bash scripts/install-target.sh --target all --legacy-prompt --with-hook >/dev/null
+          test -f "$OPENCODE_DIR/commands/translate.md"
+          test -f "$CODEX_HOME/skills/translate-prompt/SKILL.md"
+          test -f "$PI_CODING_AGENT_DIR/prompts/translate.md"
+          grep -qF '!`bash' "$OPENCODE_DIR/commands/translate.md"
+          if grep -RIl '__TRANSLATE_SCRIPT__' "$tmp" >/dev/null 2>&1; then
+            echo 'unrendered placeholder'; exit 1
+          fi
+          if grep -RIl "$(printf '\r')" "$tmp" >/dev/null 2>&1; then
+            echo 'CRLF in installed adapters'; exit 1
+          fi
+          out="$(printf '' | bash "$TRANSLATE_INSTALL_DIR/translate.sh")"
+          case "$out" in TRANSLATE_EMPTY*) ;; *) echo "shared script: $out"; exit 1 ;; esac
 
       - name: PowerShell installer smoke test
         shell: pwsh

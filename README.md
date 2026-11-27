@@ -2,15 +2,30 @@
 
 [中文](README.zh.md) | **English**
 
-A `/translate` command for Claude Code: it detects the language of a prompt, translates non-English prompts into English, **shows the translation first**, and then **executes the English version**. Chinese (and other non-English) prompts get more reliable instruction following, and you can see exactly what the model "understood".
+## 1. Introduction
 
-## How it works
+A prompt-translation plugin for Claude Code, Codex CLI, OpenCode and Pi. It detects the
+language of a prompt, translates non-English prompts into English, **shows the translation
+first**, and then **executes the English version**. Chinese (and other non-English) prompts
+get more reliable instruction following, and you can see exactly what the model
+"understood".
+
+- One backend, many agents: `scripts/translate.sh` is the only translation implementation;
+  plugins and adapters are thin wrappers around it.
+- Install through plugin marketplaces (`claude plugin ...`, `codex plugin ...`) or thin
+  adapters for OpenCode and Pi.
+- Language detection runs locally, English passes through, and every failure degrades to the
+  original prompt instead of blocking the session.
+- Optional `UserPromptSubmit` hook for automatic translation context; opt-in skill for hosts
+  without an inline-shell command.
+
+### How it works
 
 ```text
 /translate <prompt>
       │
       ▼
-commands/translate.md          command template: inline shell + state branches + display format
+command / skill / hook adapters  thin wrappers: inline shell, state branches, display format
       │  stdin (quoted heredoc with a random delimiter)
       ▼
 scripts/translate.sh           language detection → cache → backend → protocol output
@@ -25,7 +40,97 @@ api | claude | google | azure | amazon | passthru   translation backends
 - On failure the script echoes `<<<ORIGINAL ... ORIGINAL>>>` so the command template can retry or degrade without blocking the session;
 - The script always exits 0; diagnostics go to stderr only.
 
-## Requirements
+## 2. Installation
+
+The recommended install path is the host agent's plugin marketplace. Plugins bundle the
+skill, the hook, and `scripts/translate.sh`, so there is no `install.sh` step and no
+install-time path rewriting.
+
+### Claude Code
+
+```text
+/plugin marketplace add crafthm/translate
+/plugin install prompt@turbosnail-translate
+```
+
+Or from a shell:
+
+```bash
+claude plugin marketplace add crafthm/translate
+claude plugin install prompt@turbosnail-translate
+```
+
+This exposes the user-invoked skill `/prompt:translate`. The optional
+`UserPromptSubmit` hook is disabled by default; enable it with `TRANSLATE_AUTO=1` in the
+environment or in `~/.config/claude-translate/config`. Update with
+`claude plugin update prompt@turbosnail-translate`.
+
+On the first session a `SessionStart` hook also writes a bare `/translate` command to
+`~/.claude/commands/translate.md`; it never overwrites an existing file. Remove that file if
+you want to use only the namespaced `/prompt:translate`.
+
+### Codex CLI
+
+```bash
+codex plugin marketplace add crafthm/translate
+codex plugin add prompt@turbosnail-translate
+```
+
+`codex plugin list` shows the installed plugin and `codex plugin remove
+prompt@turbosnail-translate` removes it. The plugin bundles the `translate-prompt`
+skill and the same opt-in hook. Codex has no pre-execution command inline shell, so the skill
+asks the model to run the translator through its shell tool.
+
+### OpenCode and Pi
+
+OpenCode and Pi do not currently have a plugin marketplace for this project; install the thin
+adapters into their config directories:
+
+```bash
+bash scripts/install-target.sh --target opencode
+bash scripts/install-target.sh --target pi
+```
+
+Both installers share one backend at
+`${XDG_DATA_HOME:-$HOME/.local/share}/prompt-translate/translate.sh`.
+
+| Agent | Command / prompt | Skill | Pre-execution |
+|---|---|---|---|
+| Claude Code | `/prompt:translate` (plugin) | plugin skill | Hook is opt-in |
+| Codex | — | plugin skill `translate-prompt` | No; model invokes the shell tool |
+| OpenCode | `commands/translate.md` with inline shell | `skills/translate-prompt/SKILL.md` | Command only |
+| Pi | `prompts/translate.md` | `skills/translate-prompt/SKILL.md` | No; model invokes the shell tool |
+
+The skill is named `translate-prompt`, not `translate`, so it does not collide with a
+`/translate` command on agents that expose both. See
+[docs/adapters.md](docs/adapters.md) for the compatibility matrix and Windows execution notes,
+and [docs/distribution.md](docs/distribution.md) for every supported install method.
+
+### Bare directory install
+
+If you want a command file on disk without a plugin marketplace:
+
+```bash
+bash scripts/install-target.sh --target claude   # ~/.claude/commands + ~/.claude/skills
+bash scripts/install-target.sh --target all      # all adapters
+bash scripts/install-target.sh --target all --uninstall
+```
+
+`install.sh` and `install.ps1` are kept only for legacy setups and are no longer the
+recommended install path.
+
+### Platforms
+
+| Platform | Install | Notes |
+|---|---|---|
+| Linux | `claude plugin ...` / `codex plugin ...` | Reference platform; CI runs the full suite |
+| macOS | `claude plugin ...` / `codex plugin ...` | `/bin/bash` is 3.2 (the scripts stay 3.2-compatible); no `sha256sum`, so `shasum` is used for cache keys; LibreSSL rejects `-macopt hexkey:`, so SigV4 falls back to perl |
+| Windows | plugins, plus Git for Windows for `bash` | Plugins invoke `bash "<path>/translate.sh"`; there is no reliable shebang/exec-bit execution on NTFS, so Git Bash (Git for Windows) must be on `PATH` |
+
+On Windows every `.sh` entry point is executed as `bash "<absolute path>"`. Keep files LF,
+quote paths, and install `jq` or `python3` for the JSON-based backends.
+
+### Dependencies
 
 | Dependency | Purpose | Required |
 |---|---|---|
@@ -38,120 +143,24 @@ api | claude | google | azure | amazon | passthru   translation backends
 | claude CLI | Fallback backend when no API key is available | Optional |
 | python3 | Local mock servers in the test suite | Tests only |
 
-## Installation
+## 3. Translation interfaces and how to call them
 
-```bash
-./install.sh                  # global: command + script
-./install.sh --project        # command only, into ./.claude/commands
-./install.sh --uninstall      # remove command and script (keep the cache)
-./install.sh --uninstall --purge   # also delete the cache
-```
+The script can talk to several translation interfaces. `auto` picks one from the
+available credentials; every backend can also be selected explicitly with
+`--backend <name>` or `TRANSLATE_BACKEND=<name>`.
 
-Default locations:
-
-- Command: `~/.claude/commands/translate.md`
-- Script: `~/.claude/scripts/claude-translate/translate.sh`
-
-Override with `CLAUDE_COMMANDS_DIR`, `CLAUDE_TRANSLATE_DIR`, or `TRANSLATE_CACHE_DIR`. Installation:
-
-1. generates a **per-machine random heredoc delimiter** for the command template;
-2. rewrites the script path in the template to the actual install path;
-3. runs an empty-input self-check (must return `TRANSLATE_EMPTY`).
-
-Restart the Claude Code session after installing.
-
-### Platforms
-
-| Platform | Installer | Notes |
+| Backend | Interface | Credentials |
 |---|---|---|
-| Linux | `./install.sh` | Reference platform; CI runs the full suite |
-| macOS | `./install.sh` | `/bin/bash` is 3.2 (the scripts stay 3.2-compatible); no `sha256sum`, so `shasum` is used for cache keys; LibreSSL rejects `-macopt hexkey:`, so SigV4 falls back to perl |
-| Windows | `install.ps1` (native) or `bash install.sh` in Git Bash | Requires Git for Windows because the command runs `bash "$HOME/..."`; install a JSON engine (`jq` or `python3`) and you are set |
+| `api` | Anthropic-compatible `POST /v1/messages` | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` |
+| `claude` | Local `claude` CLI | No key; consumes session quota |
+| `google` | Google Cloud Translation v2 | `TRANSLATE_GOOGLE_API_KEY` |
+| `azure` | Azure Translator v3 | `TRANSLATE_AZURE_KEY` + optional region |
+| `amazon` | Amazon Translate with SigV4 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
+| `passthru` | Debug passthrough | None |
+| `none` | Disable translation | None |
+| `auto` | Pick from configured credentials | — |
 
-On Windows, the native installer mirrors `install.sh` one-to-one:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1              # global
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Project     # command only
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   # remove
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
-```
-
-Both installers strip CRLF while copying (a `core.autocrlf=true` checkout would otherwise
-break the shebang and the heredoc terminators) and warn about a missing JSON engine or hash
-tool instead of failing. `.gitattributes` keeps the repository LF on every platform.
-
-Paths passed to `CLAUDE_TRANSLATE_DIR` are substituted into a double-quoted bash command, so
-they must not contain `"`, `$`, `` ` `` or newlines. Use forward slashes on Windows
-(`/c/Users/you/.claude/scripts`); `install.ps1` converts `C:\...` paths for you.
-
-### Install as a plugin (distribution and auto-update)
-
-The repository is also a Claude Code plugin and a self-hosted marketplace:
-
-```text
-.claude-plugin/plugin.json        # plugin manifest
-.claude-plugin/marketplace.json   # marketplace catalog
-skills/translate/SKILL.md         # plugin entry point (/<plugin>:translate)
-hooks/hooks.json                  # optional auto-translation hook
-scripts/translate.sh              # backend bundled with the plugin
-```
-
-Install from a session:
-
-```text
-/plugin marketplace add crafthm/translate
-/plugin install prompt-translate@turbosnail-translate
-```
-
-Or from a shell:
-
-```bash
-claude plugin marketplace add crafthm/translate
-claude plugin install prompt-translate@turbosnail-translate
-```
-
-To release an update, bump `version` in `.claude-plugin/plugin.json` and push. Users then run
-`claude plugin update prompt-translate@turbosnail-translate`.
-
-Notes:
-
-- Plugin components are namespaced: the command is `/prompt-translate:translate`, not bare `/translate`;
-- The plugin references its script as `${CLAUDE_PLUGIN_ROOT}/scripts/translate.sh`; no install-time path rewriting is needed;
-- The manifest sets `commands` to an empty list so the plugin does not expose the old `$HOME`-based command template; keep using `./install.sh` if you want bare `/translate`;
-- Develop with `claude --plugin-dir .`; validate before releasing with `claude plugin validate --strict .`.
-
-## Usage
-
-```text
-/translate 帮我给这个函数加错误处理
-/translate refactor this function        # English is executed directly, no translation
-```
-
-Calling the script directly (debugging or integration):
-
-```bash
-translate.sh "你好"                       # translation only
-translate.sh --meta "你好"                # protocol output (used by the command template)
-translate.sh --detect "エラー処理"        # lang=ja name=Japanese need=1
-translate.sh --stats                      # summary of recorded latency/token/cache stats
-translate.sh --backend passthru "你好"    # passthrough for debugging
-echo "多行文本" | translate.sh            # read from stdin
-```
-
-## Output protocol
-
-| Output | Meaning |
-|---|---|
-| `<translation>` | Success (default mode) |
-| `TRANSLATE_META lang=zh name=Chinese target=English engine=api cached=0` + `<<<TRANSLATION ... TRANSLATION>>>` | Success (`--meta`) |
-| `TRANSLATE_SKIPPED\n<original>` | No translation needed; execute as-is |
-| `TRANSLATE_EMPTY: <hint>` | No input |
-| `TRANSLATE_FAILED: <hint>` + `<<<ORIGINAL ... ORIGINAL>>>` | Translation failed; the original is echoed for degradation |
-
-Every path exits 0; a failure never aborts `/translate` with a non-zero status.
-
-## Configuration
+### Configuration
 
 Precedence: **command line > environment > config file > defaults**.
 
@@ -273,7 +282,76 @@ After any remote backend (`api`, `claude`, `google`, `azure`, `amazon`) returns,
 
 If either check fails, the result becomes `TRANSLATE_FAILED` + `ORIGINAL` and the degraded translation is not cached.
 
-## Caching
+## 4. Usage
+
+### Commands
+
+```text
+/prompt:translate 帮我给这个函数加错误处理
+/prompt:translate refactor this function   # English runs directly, no translation
+```
+
+Plugin installs also create the bare `/translate <prompt>` command on the first session
+(`~/.claude/commands/translate.md`). Bare directory install and OpenCode use `/translate`
+directly.
+
+### Direct script
+
+Calling the script directly (debugging or integration):
+
+```bash
+translate.sh "你好"                       # translation only
+translate.sh --meta "你好"                # protocol output (used by the command template)
+translate.sh --detect "エラー処理"        # lang=ja name=Japanese need=1
+translate.sh --stats                      # summary of recorded latency/token/cache stats
+translate.sh --backend passthru "你好"    # passthrough for debugging
+echo "多行文本" | translate.sh            # read from stdin
+```
+
+### Hook
+
+The plugin ships a `UserPromptSubmit` hook (`hooks/hooks.json`), **disabled by default**:
+
+- Enable with `TRANSLATE_AUTO=1` in the environment or in the config file;
+- Behavior: when translation is needed, the hook injects the English translation via `hookSpecificOutput.additionalContext`. `UserPromptSubmit` cannot replace the prompt, so the model still sees the original;
+- It silently skips slash commands, English prompts, detection failures, and translation failures;
+- Latency switch: `TRANSLATE_AUTO_TIMEOUT` (5 seconds by default, once for detection and once for translation); the hook itself times out after 15 seconds;
+- Injected context is capped at 4000 characters; when enabled, every submission triggers one local detection pass.
+
+OpenCode and Pi need their own plugin/extension host for hooks; the shared script is at
+`${XDG_DATA_HOME:-$HOME/.local/share}/prompt-translate/on-prompt-submit.sh`.
+
+### Skill usage
+
+`translate-prompt` is the portable skill name. Use it when the host cannot or should not run a
+command inline shell:
+
+- Claude Code plugin: invoke `/prompt:translate`; the plugin skill has
+  `disable-model-invocation: true`, so it runs only when you ask for it.
+- Codex plugin: ask for the `translate-prompt` skill; the model resolves the plugin root and runs
+  `scripts/translate.sh` through its shell tool.
+- Bare or portable install: `~/.claude/skills/translate-prompt/SKILL.md`,
+  `~/.codex/skills/translate-prompt/SKILL.md`,
+  `~/.config/opencode/skills/translate-prompt/SKILL.md`, or
+  `~/.agents/skills/translate-prompt/SKILL.md`.
+
+A skill cannot pre-execute before the model sees the prompt. On Codex and Pi the translation
+happens when the model calls the shell tool; use the command or the hook when you need the
+translation before execution.
+
+### Output protocol
+
+| Output | Meaning |
+|---|---|
+| `<translation>` | Success (default mode) |
+| `TRANSLATE_META lang=zh name=Chinese target=English engine=api cached=0` + `<<<TRANSLATION ... TRANSLATION>>>` | Success (`--meta`) |
+| `TRANSLATE_SKIPPED\n<original>` | No translation needed; execute as-is |
+| `TRANSLATE_EMPTY: <hint>` | No input |
+| `TRANSLATE_FAILED: <hint>` + `<<<ORIGINAL ... ORIGINAL>>>` | Translation failed; the original is echoed for degradation |
+
+Every path exits 0; a failure never aborts `/translate` with a non-zero status.
+
+## 5. Caching
 
 - Key: `sha256(protocol_version | backend | model | target | text)`; switching backends or models never reuses stale translations;
 - Directory `0700`, files `0600` (prompts can be sensitive);
@@ -281,7 +359,7 @@ If either check fails, the result becomes `TRANSLATE_FAILED` + `ORIGINAL` and th
 - `--no-cache` or `TRANSLATE_CACHE=0` bypasses the cache entirely;
 - Cache hits are marked `cached=1` in `TRANSLATE_META`.
 
-## Statistics
+## 6. Statistics
 
 With `TRANSLATE_STATS=1`, every translation (success or failure, including cache hits) appends one TSV row to `TRANSLATE_STATS_FILE`:
 
@@ -307,17 +385,7 @@ tokens: input 0  output 0
 backends: passthru=2 none=1
 ```
 
-## Automatic translation mode (optional)
-
-The plugin ships a `UserPromptSubmit` hook (`hooks/hooks.json`), **disabled by default**:
-
-- Enable with the environment variable `TRANSLATE_AUTO=1` or `TRANSLATE_AUTO=1` in the config file;
-- Behavior: when translation is needed, the hook injects the English translation via `hookSpecificOutput.additionalContext`. `UserPromptSubmit` cannot replace the prompt, so the model still sees the original;
-- It silently skips slash commands, English prompts, detection failures, and translation failures;
-- Latency switch: `TRANSLATE_AUTO_TIMEOUT` (5 seconds by default, once for detection and once for translation); the hook itself times out after 15 seconds;
-- Injected context is capped at 4000 characters; when enabled, every submission triggers one local detection pass.
-
-## Experimental: local proxy
+## 7. Experimental: local proxy
 
 `proxy/translate_proxy.py` is the "actually replace the prompt" prototype:
 
@@ -336,7 +404,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 Configuration: `TRANSLATE_PROXY_LISTEN`, `TRANSLATE_PROXY_UPSTREAM`, `TRANSLATE_PROXY_SCRIPT`, `TRANSLATE_PROXY_TIMEOUT`, `TRANSLATE_PROXY_DEBUG`.
 Do not expose the proxy to the public internet.
 
-## Security and privacy
+## 8. Security and privacy
 
 - With a remote backend (`api`, `claude`, `google`, `azure`, `amazon`), **the original text is sent to the corresponding service**. For confidential prompts, set `TRANSLATE_BACKEND=none` (and handle translation yourself) or point the backend at a self-hosted gateway (`ANTHROPIC_BASE_URL`, `TRANSLATE_GOOGLE_ENDPOINT`, `TRANSLATE_AZURE_ENDPOINT`, `TRANSLATE_AMAZON_ENDPOINT`); this project has no local-model backend.
 - The command template's heredoc delimiter is generated randomly at install time; the script refuses input that contains a leftover delimiter marker (fail-safe).
@@ -344,7 +412,7 @@ Do not expose the proxy to the public internet.
 - Diagnostics go to stderr only; nothing is logged by default; cache files are permission-restricted.
 - Do not use `/translate` on untrusted text: the text is interpolated into a shell heredoc, and a random delimiter reduces, but does not eliminate, collision risk.
 
-## Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -360,10 +428,11 @@ Do not expose the proxy to the public internet.
 | Placeholder not replaced / command produces no output | Confirm the session was restarted; if `disableSkillShellExecution` is on, commands cannot pre-execute |
 | Want a detailed trace | `TRANSLATE_DEBUG=1 translate.sh "你好"` |
 
-## Testing
+## 10. Testing
 
 ```bash
 bash tests/test-translate.sh          # unit/contract/installer/mock-backend tests
+bash tests/test-adapters.sh           # OpenCode/Codex/Pi adapters and unified installer
 bash tests/test-translate.sh --live   # also calls the real backend (needs working credentials)
 ```
 
@@ -372,7 +441,7 @@ Coverage: protocol, language-detection matrix, special characters and heredoc ha
 Static checks and CI:
 
 ```bash
-shellcheck scripts/translate.sh scripts/on-prompt-submit.sh install.sh tests/test-translate.sh
+shellcheck scripts/translate.sh scripts/on-prompt-submit.sh scripts/install-target.sh install.sh tests/test-translate.sh tests/test-adapters.sh
 ```
 
 CI configuration: `.github/workflows/ci.yml`. The `lint` job runs shellcheck, syntax checks and
@@ -380,7 +449,7 @@ plugin validation on Ubuntu; `test` runs the full suite on Ubuntu and macOS (cov
 the missing-`sha256sum` fallback and LibreSSL); `windows` runs syntax checks, a portable subset of
 the suite, and smoke tests for both installers under Git Bash.
 
-## Known limitations
+## 11. Known limitations
 
 - Other pure-ASCII Latin languages (e.g. `Wie geht es dir`) cannot be distinguished by script statistics and pass through as English by default;
 - Japanese written with Han characters only can be labeled Chinese (a label error; translation to English is unaffected);
@@ -389,6 +458,6 @@ the suite, and smoke tests for both installers under Git Bash.
 
 For the full design, see [docs/design.md](docs/design.md).
 
-## License
+## 12. License
 
 See [LICENSE](LICENSE).

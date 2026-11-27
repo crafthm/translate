@@ -23,12 +23,12 @@ PAYLOAD="$(cat 2>/dev/null || true)"
 
 if [ -n "${TRANSLATE_SCRIPT:-}" ]; then
   SCRIPT="$TRANSLATE_SCRIPT"
-elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ]; then
+elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$CLAUDE_PLUGIN_ROOT/scripts/translate.sh" ]; then
   SCRIPT="$CLAUDE_PLUGIN_ROOT/scripts/translate.sh"
 else
-  SCRIPT="$HOME/.claude/scripts/claude-translate/translate.sh"
+  SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/translate.sh"
 fi
-[ -x "$SCRIPT" ] || exit 0
+[ -f "$SCRIPT" ] || exit 0
 
 TIMEOUT="${TRANSLATE_AUTO_TIMEOUT:-5}"
 

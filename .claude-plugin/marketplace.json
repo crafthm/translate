@@ -6,9 +6,10 @@
   "description": "Prompt translation for Claude Code: translate non-English prompts, show the translation, then execute the English version.",
   "plugins": [
     {
-      "name": "prompt-translate",
+      "name": "prompt",
       "source": "./",
-      "description": "Translate non-English prompts into English, show the translation, then execute the English version."
+      "description": "Translate non-English prompts into English, show the translation, then execute the English version.",
+      "version": "1.2.0"
     }
   ]
 }

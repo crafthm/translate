@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"__TRANSLATE_HOOK__\"",
+            "commandWindows": "bash \"__TRANSLATE_HOOK__\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

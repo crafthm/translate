@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${PLUGIN_ROOT}/scripts/on-prompt-submit.sh\"",
+            "commandWindows": "bash \"${PLUGIN_ROOT}/scripts/on-prompt-submit.sh\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -2,15 +2,18 @@
 
 [English](README.md) | **中文**
 
-给 Claude Code 用的 `/translate` 命令：自动检测提示词语言，把非英文提示词翻译成英文，**先展示译文**，再**按英文译文执行**。中文（或其他非英文）提示词因此可以获得更稳定的指令理解，同时你能直接看到模型"理解成了什么"。
+## 项目简介
 
-## 工作原理
+面向 Claude Code、Codex、OpenCode、Pi 的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的结发给大模型。
+
+
+### 工作原理
 
 ```text
 /translate <prompt>
       │
       ▼
-commands/translate.md          命令模板：内联 shell + 状态分支 + 展示格式
+command / skill / hook 适配器  薄封装：内联 shell、状态分支、展示格式
       │  stdin（带随机分隔符的 heredoc）
       ▼
 scripts/translate.sh           语言检测 → 缓存 → 后端翻译 → 协议输出
@@ -19,125 +22,49 @@ scripts/translate.sh           语言检测 → 缓存 → 后端翻译 → 协�
 api | claude | google | azure | amazon | passthru   翻译后端
 ```
 
-- 语言检测在本地完成（Unicode 脚本统计），不联网、不产生费用；
-- 英文和其他纯拉丁文本直接放行，不调用后端；
-- 译文以 `TRANSLATE_META` + `<<<TRANSLATION ... TRANSLATION>>>` 返回，模型据此展示并执行；
-- 翻译失败时脚本回显 `<<<ORIGINAL ... ORIGINAL>>>`，命令模板据此降级或重试，不阻塞会话；
-- 脚本永远 `exit 0`，诊断信息只写 stderr。
-
-## 环境要求
-
-| 依赖 | 用途 | 是否必需 |
-|---|---|---|
-| bash | 脚本运行时 | 必需 |
-| curl | 调用翻译 API | 使用 `api` / `google` / `azure` / `amazon` 后端时必需 |
-| jq 或 python3 | 构造/解析 JSON | 使用 `api` / `google` / `azure` / `amazon` 后端时至少一个 |
-| openssl 或 perl | AWS SigV4 签名 | 使用 `amazon` 后端时需其一（macOS 的 LibreSSL 需走 perl 内置 `Digest::SHA`） |
-| sha256sum / shasum / openssl | 缓存键计算 | 三者任一；都缺失时自动关闭缓存 |
-| perl | 精确的 Unicode 脚本检测 | 推荐；缺失时降级为非 ASCII 粗判 |
-| claude CLI | 无 API key 时的兜底后端 | 可选 |
-| python3 | 测试中的本地 mock 服务 | 仅测试需要 |
-
-## 安装
-
-```bash
-./install.sh                  # 全局：命令 + 脚本
-./install.sh --project        # 只在当前项目 .claude/commands 安装命令
-./install.sh --uninstall      # 卸载命令与脚本（保留缓存）
-./install.sh --uninstall --purge   # 同时删除缓存
-```
-
-默认安装位置：
-
-- 命令：`~/.claude/commands/translate.md`
-- 脚本：`~/.claude/scripts/claude-translate/translate.sh`
-
-可用 `CLAUDE_COMMANDS_DIR`、`CLAUDE_TRANSLATE_DIR`、`TRANSLATE_CACHE_DIR` 覆盖。安装时会：
-
-1. 为命令模板生成**每台机器唯一的随机 heredoc 分隔符**；
-2. 把模板中的脚本路径改写为实际安装路径；
-3. 运行空输入自检（应返回 `TRANSLATE_EMPTY`）。
-
-安装后重启 Claude Code 会话即可使用。
-
-### 平台支持
-
-| 平台 | 安装方式 | 说明 |
-|---|---|---|
-| Linux | `./install.sh` | 参考平台，CI 跑完整测试套件 |
-| macOS | `./install.sh` | `/bin/bash` 为 3.2（脚本保持 3.2 兼容）；无 `sha256sum`，缓存键走 `shasum`；LibreSSL 不支持 `-macopt hexkey:`，SigV4 走 perl 兜底 |
-| Windows | `install.ps1`（原生）或 Git Bash 里 `bash install.sh` | 命令以 `bash "$HOME/..."` 执行，因此运行时需要 Git for Windows；另需装 `jq` 或 `python3` 之一 |
-
-Windows 原生安装器与 `install.sh` 一一对应：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1              # 全局
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Project     # 只装命令
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   # 卸载
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
-```
-
-两个安装器在复制时都会去掉 CRLF（否则 `core.autocrlf=true` 的检出会破坏 shebang 与 heredoc 结束符），
-并对缺失的 JSON 引擎或哈希工具给出警告而不是直接失败。`.gitattributes` 保证仓库在各平台都是 LF。
-
-`CLAUDE_TRANSLATE_DIR` 会被替换进 bash 双引号命令里，因此不能包含 `"`、`$`、`` ` `` 或换行。
-Windows 上请使用正斜杠路径（`/c/Users/you/.claude/scripts`）；`install.ps1` 会自动把 `C:\...` 转成该形式。
-
-### 以插件方式安装（分发/自动更新）
-
-仓库同时是一个 Claude Code 插件与自建 marketplace：
-
-```text
-.claude-plugin/plugin.json        # 插件清单
-.claude-plugin/marketplace.json   # marketplace 目录
-skills/translate/SKILL.md         # 插件入口（/<plugin>:translate）
-hooks/hooks.json                  # 可选自动翻译 hook
-scripts/translate.sh              # 打包进插件的后端
-```
-
-用户安装：
-
-```text
-/plugin marketplace add crafthm/translate
-/plugin install prompt-translate@turbosnail-translate
-```
-
-或命令行：
-
-```bash
-claude plugin marketplace add crafthm/translate
-claude plugin install prompt-translate@turbosnail-translate
-```
-
-更新：递增 `.claude-plugin/plugin.json` 的 `version` 并推送，用户执行
-`claude plugin update prompt-translate@turbosnail-translate`。
-
-注意：
-
-- 插件组件会被命名空间化，调用名是 `/prompt-translate:translate`，不是裸 `/translate`；
-- 插件内的脚本通过 `${CLAUDE_PLUGIN_ROOT}/scripts/translate.sh` 引用，无需安装期改写路径；
-- 插件清单把 `commands` 设为空，避免暴露指向 `$HOME` 的旧命令模板；需要裸 `/translate` 时继续用 `./install.sh`；
-- 开发调试：`claude --plugin-dir .`；发布前：`claude plugin validate --strict .`。
-
 ## 使用
+
+### 命令
 
 ```text
 /translate 帮我给这个函数加错误处理
-/translate refactor this function        # 英文直接执行，不翻译
+/translate refactor this function   # 英文直接执行，不翻译
 ```
 
-直接调用脚本（调试或集成）：
+插件安装也会在首次会话时自动生成裸命令 `/translate <提示词>`
+（`~/.claude/commands/translate.md`）。裸目录安装和 OpenCode 直接使用 `/translate`。
 
-```bash
-translate.sh "你好"                       # 纯译文
-translate.sh --meta "你好"                # 协议输出（命令模板使用）
-translate.sh --detect "エラー処理"        # lang=ja name=Japanese need=1
-translate.sh --stats                      # 汇总已记录的延迟/token/缓存命中
-translate.sh --backend passthru "你好"    # 调试直通
-echo "多行文本" | translate.sh            # 从 stdin 读取
-```
 
-## 输出协议
+### Hook
+
+插件自带 `UserPromptSubmit` hook（`hooks/hooks.json`），**默认关闭**：
+
+- 启用：环境变量 `TRANSLATE_AUTO=1`，或配置文件写 `TRANSLATE_AUTO=1`；
+- 行为：检测到需要翻译时，通过 `hookSpecificOutput.additionalContext` 注入英文译文。`UserPromptSubmit` 不能替换原文，模型仍会看到原始提示词；
+- 静默跳过：斜杠命令、英文提示词、检测失败、翻译失败；
+- 延迟开关：`TRANSLATE_AUTO_TIMEOUT`（默认 5 秒，检测与翻译各一次），hook 总超时 15 秒；
+- 注入内容最多 4000 字符；启用后每次提交都会触发一次本地检测。
+
+OpenCode 与 Pi 的 hook 需要各自的插件/扩展宿主；共享脚本位于
+`${XDG_DATA_HOME:-$HOME/.local/share}/prompt-translate/on-prompt-submit.sh`。
+
+### Skill 用法
+
+通用 skill 名称是 `translate-prompt`。当宿主不能用内联 shell 执行命令时使用它：
+
+- Claude Code 插件：调用 `/prompt:translate`；插件 skill 设置了
+  `disable-model-invocation: true`，只在你显式请求时运行；
+- Codex 插件：让模型使用 `translate-prompt` skill；模型会定位插件根目录，并通过 shell 工具执行
+  `scripts/translate.sh`；
+- 裸目录或通用安装：`~/.claude/skills/translate-prompt/SKILL.md`、
+  `~/.codex/skills/translate-prompt/SKILL.md`、
+  `~/.config/opencode/skills/translate-prompt/SKILL.md` 或
+  `~/.agents/skills/translate-prompt/SKILL.md`。
+
+Skill 不能在模型看到提示词之前预执行。在 Codex 与 Pi 上，翻译发生在模型调用 shell 工具时；
+如果需要在执行前拿到译文，请使用 command 或 hook。
+
+### 输出协议
 
 | 输出 | 含义 |
 |---|---|
@@ -149,7 +76,84 @@ echo "多行文本" | translate.sh            # 从 stdin 读取
 
 所有路径均 `exit 0`；失败信息不会以非零退出码中断 `/translate`。
 
-## 配置
+
+
+## 安装
+
+推荐用宿主 agent 的插件市场安装。插件已经把 skill、hook 和 `scripts/translate.sh` 打包在一起，
+不需要先运行 `install.sh`，也不需要在安装期改写脚本路径。
+
+### Claude Code
+
+```text
+/plugin marketplace add crafthm/translate
+/plugin install prompt@turbosnail-translate
+```
+
+或在 shell 中：
+
+```bash
+claude plugin marketplace add crafthm/translate
+claude plugin install prompt@turbosnail-translate
+```
+
+安装后可用 `/prompt:translate`。`UserPromptSubmit` hook 默认关闭，需要时在环境变量或
+`~/.config/claude-translate/config` 中设置 `TRANSLATE_AUTO=1` 开启。更新用
+`claude plugin update prompt@turbosnail-translate`。
+
+首次会话时，`SessionStart` hook 会自动写入裸命令 `~/.claude/commands/translate.md`，
+不会覆盖已存在的同名文件；如果只想用带命名空间的 `/prompt:translate`，删除该文件即可。
+
+### Codex CLI
+
+```bash
+codex plugin marketplace add /translate
+codex plugin add prompt@turbosnail-translate
+```
+
+`codex plugin list` 可查看已安装插件，`codex plugin remove
+prompt@turbosnail-translate` 可卸载。插件包含 `translate-prompt` skill 和同一个可选 hook。
+Codex 没有 command 内联 shell 的预执行能力，因此 skill 会要求模型通过 shell 工具调用翻译脚本。
+
+### OpenCode 与 Pi
+
+OpenCode 和 Pi 目前没有本项目的插件市场入口，直接安装薄适配器：
+
+```bash
+bash scripts/install-target.sh --target opencode
+bash scripts/install-target.sh --target pi
+```
+
+
+### 脚本安装
+
+如果不想用插件市场，需要把命令文件直接放到目录里：
+
+```bash
+bash scripts/install-target.sh --target claude   # ~/.claude/commands + ~/.claude/skills
+bash scripts/install-target.sh --target all      # 所有适配器
+bash scripts/install-target.sh --target all --uninstall
+```
+。
+
+
+## 支持的翻译接口与调用方式
+
+脚本支持多种翻译接口。`auto` 会根据已配置的凭证自动选择；也可以用
+`--backend <name>` 或 `TRANSLATE_BACKEND=<name>` 显式指定。
+
+| 后端 | 接口 | 凭证 |
+|---|---|---|
+| `api` | Anthropic 兼容的 `POST /v1/messages` | `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` |
+| `claude` | 本地 `claude` CLI | 无需 key；消耗会话额度 |
+| `google` | Google Cloud Translation v2 | `TRANSLATE_GOOGLE_API_KEY` |
+| `azure` | Azure Translator v3 | `TRANSLATE_AZURE_KEY` + 可选区域 |
+| `amazon` | Amazon Translate + SigV4 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
+| `passthru` | 调试直通 | 无 |
+| `none` | 关闭翻译 | 无 |
+| `auto` | 按已配置凭证自动选择 | — |
+
+### 配置
 
 优先级：**命令行 > 环境变量 > 配置文件 > 默认值**。
 
@@ -271,7 +275,7 @@ AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
 
 不满足时视为失败，走 `TRANSLATE_FAILED` + `ORIGINAL` 降级路径，不缓存劣化译文。
 
-## 缓存
+## 5. 缓存
 
 - 键：`sha256(protocol_version | backend | model | target | text)`，更换后端/模型不会命中旧译文；
 - 目录 `0700`、文件 `0600`（提示词可能含敏感信息）；
@@ -279,7 +283,7 @@ AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
 - `--no-cache` 或 `TRANSLATE_CACHE=0` 完全绕过；
 - 命中时 `TRANSLATE_META` 中标记 `cached=1`。
 
-## 统计
+## 6. 统计
 
 `TRANSLATE_STATS=1` 时，每次翻译（成功或失败，含缓存命中）追加一行 TSV 到
 `TRANSLATE_STATS_FILE`：
@@ -306,45 +310,7 @@ tokens: input 0  output 0
 backends: passthru=2 none=1
 ```
 
-## 自动翻译模式（可选）
-
-插件自带 `UserPromptSubmit` hook（`hooks/hooks.json`），**默认关闭**：
-
-- 启用：环境变量 `TRANSLATE_AUTO=1`，或配置文件写 `TRANSLATE_AUTO=1`；
-- 行为：检测到需要翻译时，通过 `hookSpecificOutput.additionalContext` 注入英文译文。`UserPromptSubmit` 不能替换原文，模型仍会看到原始提示词；
-- 静默跳过：斜杠命令、英文提示词、检测失败、翻译失败；
-- 延迟开关：`TRANSLATE_AUTO_TIMEOUT`（默认 5 秒，检测与翻译各一次），hook 总超时 15 秒；
-- 注入内容最多 4000 字符；启用后每次提交都会触发一次本地检测。
-
-## 实验性：本地代理
-
-`proxy/translate_proxy.py` 是“真正替换 prompt”的原型：
-
-- 监听本地 `127.0.0.1:8788`，处理 `POST /v1/messages`；
-- 用 `translate.sh` 重写最后一条 user 消息中的文本块，保留 system、工具定义与鉴权头后转发上游；
-- 检测为英文或翻译失败时原样转发；
-- 仅原型：请求/响应缓冲、不流式、只处理 `/v1/messages`、不终止 TLS。
-
-```bash
-TRANSLATE_PROXY_UPSTREAM=https://api.anthropic.com python3 proxy/translate_proxy.py
-
-# 另一个终端
-ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
-```
-
-配置：`TRANSLATE_PROXY_LISTEN`、`TRANSLATE_PROXY_UPSTREAM`、
-`TRANSLATE_PROXY_SCRIPT`、`TRANSLATE_PROXY_TIMEOUT`、`TRANSLATE_PROXY_DEBUG`。
-不要把代理暴露到公网。
-
-## 安全与隐私
-
-- 使用远程后端（`api`、`claude`、`google`、`azure`、`amazon`）时，**原文会发送到对应服务**。需要保密时设置 `TRANSLATE_BACKEND=none`（由你自行处理），或把后端指向自建网关（`ANTHROPIC_BASE_URL`、`TRANSLATE_GOOGLE_ENDPOINT`、`TRANSLATE_AZURE_ENDPOINT`、`TRANSLATE_AMAZON_ENDPOINT`）；本项目不包含本地模型后端。
-- 命令模板的 heredoc 分隔符在安装时随机生成；输入中若出现遗留的分隔符标记，脚本会拒绝翻译（fail-safe）。
-- 脚本拒绝包含异常控制字符的输入，避免被截断的 heredoc 被继续处理。
-- 诊断信息仅写入 stderr，默认不记录日志；缓存落盘权限收紧。
-- 不要对不可信来源的文本使用 `/translate`：文本会被代入 shell 的 heredoc，随机分隔符只能降低、不能完全消除碰撞风险。
-
-## 排障
+## 9. 排障
 
 | 现象 | 处理 |
 |---|---|
@@ -360,10 +326,11 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 | 占位符未被替换 / 命令无输出 | 确认会话已重启；若 `disableSkillShellExecution` 开启，命令无法预执行 |
 | 想看详细过程 | `TRANSLATE_DEBUG=1 translate.sh "你好"` |
 
-## 测试
+## 10. 测试
 
 ```bash
 bash tests/test-translate.sh          # 单元/契约/安装器/mock 后端测试
+bash tests/test-adapters.sh           # OpenCode/Codex/Pi 适配器与统一安装器
 bash tests/test-translate.sh --live   # 额外调用真实后端（需要可用凭据）
 ```
 
@@ -372,22 +339,11 @@ bash tests/test-translate.sh --live   # 额外调用真实后端（需要可用�
 静态检查与 CI：
 
 ```bash
-shellcheck scripts/translate.sh scripts/on-prompt-submit.sh install.sh tests/test-translate.sh
+shellcheck scripts/translate.sh scripts/on-prompt-submit.sh scripts/install-target.sh install.sh tests/test-translate.sh tests/test-adapters.sh
 ```
 
 CI 配置见 `.github/workflows/ci.yml`：`lint` 任务在 Ubuntu 上跑 shellcheck + 语法检查 + 插件校验；
 `test` 任务在 Ubuntu 与 macOS 上跑完整测试套件（macOS 覆盖 bash 3.2、无 `sha256sum`、LibreSSL 三条路径）；
 `windows` 任务在 Git Bash 下跑语法检查、可移植行为子集，以及 bash 与 PowerShell 两个安装器的冒烟测试。
 
-## 已知局限
 
-- 纯 ASCII 的其他拉丁语言（如 `Wie geht es dir`）无法靠脚本统计区分，默认按英文放行；
-- 仅含汉字的日文可能被判为中文（标签误差，不影响翻译为英文）；
-- 非拉丁字符占比低于 10% 的混合文本会被放行，例如较短英文句中夹两个汉字；
-- 代码占比极高的请求可能被判为 `unknown`，按原样执行。
-
-详细设计见 [docs/design.md](docs/design.md)。
-
-## License
-
-见 [LICENSE](LICENSE)。

@@ -1,0 +1,26 @@
+{
+  "name": "turbosnail-translate",
+  "description": "Prompt translation for Codex: translate non-English prompts, show the translation, then execute the English version.",
+  "owner": {
+    "name": "turbosnail",
+    "url": "https://github.com/crafthm/translate"
+  },
+  "plugins": [
+    {
+      "name": "prompt",
+      "description": "Translate non-English prompts into English, show the translation, then execute the English version.",
+      "source": "./plugins/codex",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "version": "1.2.0",
+      "category": "productivity",
+      "tags": [
+        "translation",
+        "i18n",
+        "prompt"
+      ]
+    }
+  ]
+}
