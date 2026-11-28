@@ -77,8 +77,8 @@ codex plugin add prompt@turbosnail-translate
 ```
 
 `codex plugin list` shows the installed plugin and `codex plugin remove
-prompt@turbosnail-translate` removes it. The plugin bundles the `translate-prompt`
-skill and the same opt-in hook. Codex has no pre-execution command inline shell, so the skill
+prompt@turbosnail-translate` removes it. The plugin bundles the `translate`
+skill (invoke it as `$translate`) and the same opt-in hook. Codex has no pre-execution command inline shell, so the skill
 asks the model to run the translator through its shell tool.
 
 ### OpenCode and Pi
@@ -97,12 +97,15 @@ Both installers share one backend at
 | Agent | Command / prompt | Skill | Pre-execution |
 |---|---|---|---|
 | Claude Code | `/prompt:translate` (plugin) | plugin skill | Hook is opt-in |
-| Codex | — | plugin skill `translate-prompt` | No; model invokes the shell tool |
+| Codex | `$translate` (or `/skills` → translate) | plugin skill `translate` | No; model invokes the shell tool |
 | OpenCode | `commands/translate.md` with inline shell | `skills/translate-prompt/SKILL.md` | Command only |
 | Pi | `prompts/translate.md` | `skills/translate-prompt/SKILL.md` | No; model invokes the shell tool |
 
-The skill is named `translate-prompt`, not `translate`, so it does not collide with a
-`/translate` command on agents that expose both. See
+The Codex skill is named `translate` so the invocation is the short `$translate`. On
+Claude Code, OpenCode and Pi the portable skill stays `translate-prompt`, because those
+agents also install a `/translate` command and the two would otherwise collide. The
+user-facing form is the same everywhere: `/translate` on Claude/OpenCode/Pi, `$translate`
+on Codex. See
 [docs/adapters.md](docs/adapters.md) for the compatibility matrix and Windows execution notes,
 and [docs/distribution.md](docs/distribution.md) for every supported install method.
 
@@ -323,15 +326,15 @@ OpenCode and Pi need their own plugin/extension host for hooks; the shared scrip
 
 ### Skill usage
 
-`translate-prompt` is the portable skill name. Use it when the host cannot or should not run a
-command inline shell:
+`translate` (Codex) and `translate-prompt` (Claude, OpenCode, Pi) are the skill names. Use
+a skill when the host cannot or should not run a command inline shell:
 
 - Claude Code plugin: invoke `/prompt:translate`; the plugin skill has
   `disable-model-invocation: true`, so it runs only when you ask for it.
-- Codex plugin: ask for the `translate-prompt` skill; the model resolves the plugin root and runs
-  `scripts/translate.sh` through its shell tool.
+- Codex plugin: use `$translate`, or `/skills` and pick `translate`; the model resolves the
+  plugin root and runs `scripts/translate.sh` through its shell tool.
 - Bare or portable install: `~/.claude/skills/translate-prompt/SKILL.md`,
-  `~/.codex/skills/translate-prompt/SKILL.md`,
+  `~/.codex/skills/translate/SKILL.md`,
   `~/.config/opencode/skills/translate-prompt/SKILL.md`, or
   `~/.agents/skills/translate-prompt/SKILL.md`.
 
@@ -385,31 +388,63 @@ tokens: input 0  output 0
 backends: passthru=2 none=1
 ```
 
-## 7. Experimental: local proxy
+## 7. Experimental: local proxy (rewrite before the model sees it)
 
-`proxy/translate_proxy.py` is the "actually replace the prompt" prototype:
+`proxy/translate_proxy.py` implements the only way to guarantee that **only the
+English translation reaches the model** on hosts with no pre-send hook. That is
+a Codex-specific gap: OpenCode (`prompt` / `context` hooks) and Pi (`input`
+event with `{ action: "transform" }`) rewrite the text natively, and Claude Code
+can do it in a command template; only Codex has to be fixed at the network edge.
 
-- Listens on `127.0.0.1:8788` and handles `POST /v1/messages`;
-- Rewrites text blocks in the last user message with `translate.sh`, then forwards upstream while keeping the system prompt, tool definitions, and auth headers;
-- Forwards unchanged when the prompt is English or translation fails;
-- Prototype only: buffered request/response (no streaming), `/v1/messages` only, no TLS termination.
+- Handles `POST /v1/responses` (Codex CLI) and `POST /v1/messages` (Claude Code);
+- Rewrites every `role: "user"` text item, including history, so earlier turns
+  do not leak the source language when the conversation is resent;
+- Skips English text and structured blocks (`<environment_context>`, tool output);
+- Streams SSE responses through without buffering;
+- Falls back to the original text when translation fails — never breaks a session.
 
 ```bash
-TRANSLATE_PROXY_UPSTREAM=https://api.anthropic.com python3 proxy/translate_proxy.py
+# Codex: ~/.codex/config.toml
+# [model_providers.translate_proxy]
+# name = "translate proxy"
+# base_url = "http://127.0.0.1:8788/v1"
+# wire_api = "responses"
+# requires_openai_auth = true
+# model_provider = "translate_proxy"
 
-# in another terminal
+# Codex: start the proxy and follow the translation log in this terminal
+scripts/translate-proxy.sh --codex
+codex            # in another terminal
+
+# Claude Code
+scripts/translate-proxy.sh --claude
 ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 ```
 
-Configuration: `TRANSLATE_PROXY_LISTEN`, `TRANSLATE_PROXY_UPSTREAM`, `TRANSLATE_PROXY_SCRIPT`, `TRANSLATE_PROXY_TIMEOUT`, `TRANSLATE_PROXY_DEBUG`.
-Do not expose the proxy to the public internet.
+`scripts/translate-proxy.sh` starts the proxy and tails every translation it
+performs, so you can see the English the model receives while the model still
+never sees the source language. Records go to
+`${XDG_CACHE_HOME:-~/.cache}/prompt-translate/proxy-en.log` (`0600`, English
+only); set `TRANSLATE_PROXY_LOG=0` to turn the log off, or point it at another
+file. Use `--no-follow` to skip the tail.
+
+Configuration: `TRANSLATE_PROXY_LISTEN`, `TRANSLATE_PROXY_UPSTREAM`,
+`TRANSLATE_PROXY_SCRIPT`, `TRANSLATE_PROXY_TIMEOUT`,
+`TRANSLATE_PROXY_REWRITE_ALL` (default `1`; `0` rewrites only the newest user
+message), `TRANSLATE_PROXY_LOG` (default
+`${XDG_CACHE_HOME:-~/.cache}/prompt-translate/proxy-en.log`; `0` disables),
+`TRANSLATE_PROXY_ECHO` (`1` makes the model echo the English it received),
+`TRANSLATE_PROXY_DEBUG`.
+
+See [docs/proxy.md](docs/proxy.md) for the full design, behavior, and
+limitations. Do not expose the proxy to the public internet.
 
 ## 8. Security and privacy
 
 - With a remote backend (`api`, `claude`, `google`, `azure`, `amazon`), **the original text is sent to the corresponding service**. For confidential prompts, set `TRANSLATE_BACKEND=none` (and handle translation yourself) or point the backend at a self-hosted gateway (`ANTHROPIC_BASE_URL`, `TRANSLATE_GOOGLE_ENDPOINT`, `TRANSLATE_AZURE_ENDPOINT`, `TRANSLATE_AMAZON_ENDPOINT`); this project has no local-model backend.
 - The command template's heredoc delimiter is generated randomly at install time; the script refuses input that contains a leftover delimiter marker (fail-safe).
 - The script rejects input containing unexpected control characters so a truncated heredoc is never processed.
-- Diagnostics go to stderr only; nothing is logged by default; cache files are permission-restricted.
+- Diagnostics go to stderr only; nothing is logged by default, except the proxy's translation log (English only, `0600`, opt-out via `TRANSLATE_PROXY_LOG=0`); cache files are permission-restricted.
 - Do not use `/translate` on untrusted text: the text is interpolated into a shell heredoc, and a random delimiter reduces, but does not eliminate, collision risk.
 
 ## 9. Troubleshooting
@@ -436,7 +471,7 @@ bash tests/test-adapters.sh           # OpenCode/Codex/Pi adapters and unified i
 bash tests/test-translate.sh --live   # also calls the real backend (needs working credentials)
 ```
 
-Coverage: protocol, language-detection matrix, special characters and heredoc handling, cache key/TTL/permissions, configuration precedence, input integrity, long-input chunking, installer random delimiter and path rewriting, uninstall/`--purge`, portability (CRLF checkouts, backslash path rejection, PowerShell installer), local HTTP mocks (normal/empty/401/429/500/slow/non-JSON/quality guards), statistics recording and summary, auto-translation hook, plugin manifest validation, and proxy rewriting.
+Coverage: protocol, language-detection matrix, special characters and heredoc handling, cache key/TTL/permissions, configuration precedence, input integrity, long-input chunking, installer random delimiter and path rewriting, uninstall/`--purge`, portability (CRLF checkouts, backslash path rejection, PowerShell installer), local HTTP mocks (normal/empty/401/429/500/slow/non-JSON/quality guards), statistics recording and summary, auto-translation hook, plugin manifest validation, and proxy rewriting (Messages and Responses, history rewrite, SSE passthrough, failure fallback).
 
 Static checks and CI:
 

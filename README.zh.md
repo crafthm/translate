@@ -4,7 +4,7 @@
 
 ## 项目简介
 
-面向 Claude Code、Codex、OpenCode、Pi 的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的提示发给大模型。
+一个coding agent的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的提示发给大模型。
 
 
 ### 工作原理
@@ -24,58 +24,14 @@ api | claude | google | azure | amazon | passthru   翻译后端
 
 ## 使用
 
-### 命令
+在常用的工具里触发翻译后，仅将译文发送给大模型。
 
-```text
-/translate 帮我给这个函数加错误处理
-/translate refactor this function   # 英文直接执行，不翻译
-```
-
-插件安装也会在首次会话时自动生成裸命令 `/translate <提示词>`
-（`~/.claude/commands/translate.md`）。裸目录安装和 OpenCode 直接使用 `/translate`。
-
-
-### Hook
-
-插件自带 `UserPromptSubmit` hook（`hooks/hooks.json`），**默认关闭**：
-
-- 启用：环境变量 `TRANSLATE_AUTO=1`，或配置文件写 `TRANSLATE_AUTO=1`；
-- 行为：检测到需要翻译时，通过 `hookSpecificOutput.additionalContext` 注入英文译文。`UserPromptSubmit` 不能替换原文，模型仍会看到原始提示词；
-- 静默跳过：斜杠命令、英文提示词、检测失败、翻译失败；
-- 延迟开关：`TRANSLATE_AUTO_TIMEOUT`（默认 5 秒，检测与翻译各一次），hook 总超时 15 秒；
-- 注入内容最多 4000 字符；启用后每次提交都会触发一次本地检测。
-
-OpenCode 与 Pi 的 hook 需要各自的插件/扩展宿主；共享脚本位于
-`${XDG_DATA_HOME:-$HOME/.local/share}/prompt-translate/on-prompt-submit.sh`。
-
-### Skill 用法
-
-通用 skill 名称是 `translate-prompt`。当宿主不能用内联 shell 执行命令时使用它：
-
-- Claude Code 插件：调用 `/prompt:translate`；插件 skill 设置了
-  `disable-model-invocation: true`，只在你显式请求时运行；
-- Codex 插件：让模型使用 `translate-prompt` skill；模型会定位插件根目录，并通过 shell 工具执行
-  `scripts/translate.sh`；
-- 裸目录或通用安装：`~/.claude/skills/translate-prompt/SKILL.md`、
-  `~/.codex/skills/translate-prompt/SKILL.md`、
-  `~/.config/opencode/skills/translate-prompt/SKILL.md` 或
-  `~/.agents/skills/translate-prompt/SKILL.md`。
-
-Skill 不能在模型看到提示词之前预执行。在 Codex 与 Pi 上，翻译发生在模型调用 shell 工具时；
-如果需要在执行前拿到译文，请使用 command 或 hook。
-
-### 输出协议
-
-| 输出 | 含义 |
+| 你在用 | 怎么用 |
 |---|---|
-| `<译文>` | 成功（默认模式） |
-| `TRANSLATE_META lang=zh name=Chinese target=English engine=api cached=0` + `<<<TRANSLATION ... TRANSLATION>>>` | 成功（`--meta`） |
-| `TRANSLATE_SKIPPED\n<原文>` | 无需翻译，直接执行 |
-| `TRANSLATE_EMPTY: <hint>` | 没有输入 |
-| `TRANSLATE_FAILED: <hint>` + `<<<ORIGINAL ... ORIGINAL>>>` | 翻译失败，回显原文供降级 |
-
-所有路径均 `exit 0`；失败信息不会以非零退出码中断 `/translate`。
-
+| Claude Code | `/translate 帮我给这个函数加错误处理` |
+| Codex | `$translate 帮我给这个函数加错误处理` |
+| OpenCode | `/translate 帮我给这个函数加错误处理` |
+| Pi | `/translate 帮我给这个函数加错误处理` |
 
 
 ## 安装
@@ -112,7 +68,7 @@ codex plugin add prompt@turbosnail-translate
 ```
 
 `codex plugin list` 可查看已安装插件，`codex plugin remove
-prompt@turbosnail-translate` 可卸载。插件包含 `translate-prompt` skill 和同一个可选 hook。
+prompt@turbosnail-translate` 可卸载。插件包含 `translate` skill（用 `$translate` 调用）和同一个可选 hook。
 Codex 没有 command 内联 shell 的预执行能力，因此 skill 会要求模型通过 shell 工具调用翻译脚本。
 
 ### OpenCode 与 Pi
@@ -310,6 +266,55 @@ tokens: input 0  output 0
 backends: passthru=2 none=1
 ```
 
+## 7. 实验特性：本地重写代理
+
+`proxy/translate_proxy.py` 是唯一能在 Codex 上保证"**模型只看到译文**"的方式：
+它在 HTTP 层改写请求体，而不是依赖宿主的扩展点。
+
+**代理是为 Codex 准备的**：OpenCode（`prompt` / `context` 钩子）和 Pi
+（`input` 事件的 `{ action: "transform" }`）都能在插件里原生改写，Claude Code
+也能用 command 模板做到；只有 Codex 需要绕到网络层。
+
+- 同时支持 `POST /v1/responses`（Codex）与 `POST /v1/messages`（Claude Code）；
+- 改写**所有** `role: "user"` 文本，包括历史，避免对话重发时早先几轮的中文泄漏；
+- 英文与结构化块（`<environment_context>`、工具输出）原样保留；
+- SSE 流式响应逐块转发，不缓冲；
+- 翻译失败时回退原文，不会中断会话。
+
+```bash
+# Codex：~/.codex/config.toml
+# [model_providers.translate_proxy]
+# name = "translate proxy"
+# base_url = "http://127.0.0.1:8788/v1"
+# wire_api = "responses"
+# requires_openai_auth = true
+# model_provider = "translate_proxy"
+
+# Codex：在当前终端启动代理并跟随译文日志
+scripts/translate-proxy.sh --codex
+codex            # 另开一个终端
+
+# Claude Code
+scripts/translate-proxy.sh --claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
+```
+
+`scripts/translate-proxy.sh` 会启动代理，并把每次翻译滚动显示出来：你能看到模型
+实际收到的英文，而模型仍然看不到原文。记录写入
+`${XDG_CACHE_HOME:-~/.cache}/prompt-translate/proxy-en.log`（`0600`，只含英文）；
+设 `TRANSLATE_PROXY_LOG=0` 可关闭，或指定其它路径。加 `--no-follow` 则不跟随日志。
+
+配置项：`TRANSLATE_PROXY_LISTEN`、`TRANSLATE_PROXY_UPSTREAM`、
+`TRANSLATE_PROXY_SCRIPT`、`TRANSLATE_PROXY_TIMEOUT`、
+`TRANSLATE_PROXY_REWRITE_ALL`（默认 `1`；设 `0` 只改写最新一条用户消息）、
+`TRANSLATE_PROXY_LOG`（默认
+`${XDG_CACHE_HOME:-~/.cache}/prompt-translate/proxy-en.log`，设 `0` 关闭）、
+`TRANSLATE_PROXY_ECHO`（设 `1` 让模型复述收到的英文）、`TRANSLATE_PROXY_DEBUG`。
+
+隐私：日志只记录英文译文（`0600`），不记录原文；不需要时设 `TRANSLATE_PROXY_LOG=0`。
+
+完整设计、行为与限制见 [docs/proxy.md](docs/proxy.md)。不要将代理暴露到公网。
+
 ## 9. 排障
 
 | 现象 | 处理 |
@@ -334,7 +339,7 @@ bash tests/test-adapters.sh           # OpenCode/Codex/Pi 适配器与统一安�
 bash tests/test-translate.sh --live   # 额外调用真实后端（需要可用凭据）
 ```
 
-测试覆盖：协议、语言检测矩阵、特殊字符与 heredoc、缓存键/TTL/权限、配置优先级、输入完整性、长输入分块、安装器随机分隔符与路径改写、卸载/`--purge`、跨平台（CRLF 检出、反斜杠路径拒绝、PowerShell 安装器）、本地 HTTP mock（正常/空/401/429/500/慢响应/非 JSON/质量护栏）、统计记录与汇总、自动翻译 hook、插件清单校验、代理改写。
+测试覆盖：协议、语言检测矩阵、特殊字符与 heredoc、缓存键/TTL/权限、配置优先级、输入完整性、长输入分块、安装器随机分隔符与路径改写、卸载/`--purge`、跨平台（CRLF 检出、反斜杠路径拒绝、PowerShell 安装器）、本地 HTTP mock（正常/空/401/429/500/慢响应/非 JSON/质量护栏）、统计记录与汇总、自动翻译 hook、插件清单校验、代理改写（Messages/Responses 双协议、历史改写、SSE 透传、失败回退）。
 
 静态检查与 CI：
 

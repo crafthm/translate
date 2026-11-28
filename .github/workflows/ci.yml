@@ -14,7 +14,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
       - name: Shellcheck
-        run: shellcheck scripts/translate.sh scripts/on-prompt-submit.sh scripts/on-session-start.sh scripts/install-target.sh install.sh tests/test-translate.sh tests/test-adapters.sh
+        run: shellcheck scripts/translate.sh scripts/translate-proxy.sh scripts/on-prompt-submit.sh scripts/on-session-start.sh scripts/install-target.sh install.sh tests/test-translate.sh tests/test-adapters.sh tests/test-proxy.sh
 
       - name: Syntax check
         run: |
@@ -22,9 +22,11 @@ jobs:
           bash -n scripts/on-prompt-submit.sh
           bash -n scripts/on-session-start.sh
           bash -n scripts/install-target.sh
+          bash -n scripts/translate-proxy.sh
           bash -n install.sh
           bash -n tests/test-translate.sh
           bash -n tests/test-adapters.sh
+          bash -n tests/test-proxy.sh
 
       - name: Python syntax
         run: python3 -m py_compile proxy/translate_proxy.py
@@ -86,6 +88,7 @@ jobs:
         run: |
           bash tests/test-translate.sh
           bash tests/test-adapters.sh
+          bash tests/test-proxy.sh
 
   windows:
     name: test (windows)
@@ -108,9 +111,11 @@ jobs:
           bash -n scripts/on-prompt-submit.sh
           bash -n scripts/on-session-start.sh
           bash -n scripts/install-target.sh
+          bash -n scripts/translate-proxy.sh
           bash -n install.sh
           bash -n tests/test-translate.sh
           bash -n tests/test-adapters.sh
+          bash -n tests/test-proxy.sh
 
       # Git Bash is close to POSIX but not identical (exec-bit and permission
       # assertions in the suite are Linux/macOS-shaped), so Windows runs the
@@ -158,7 +163,7 @@ jobs:
           export PI_SKILLS_DIR="$tmp/pi-skills"
           bash scripts/install-target.sh --target all --legacy-prompt --with-hook >/dev/null
           test -f "$OPENCODE_DIR/commands/translate.md"
-          test -f "$CODEX_HOME/skills/translate-prompt/SKILL.md"
+          test -f "$CODEX_HOME/skills/translate/SKILL.md"
           test -f "$PI_CODING_AGENT_DIR/prompts/translate.md"
           grep -qF '!`bash' "$OPENCODE_DIR/commands/translate.md"
           if grep -RIl '__TRANSLATE_SCRIPT__' "$tmp" >/dev/null 2>&1; then

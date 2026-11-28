@@ -126,7 +126,15 @@ self_check() {
 }
 
 install_portable_skill() {
-  render_file "$ROOT/adapters/portable/skills/translate-prompt/SKILL.md" "$1" "$2" "$2"
+  local dest="$1" script="$2" name="${3:-translate-prompt}" tmp
+  render_file "$ROOT/adapters/portable/skills/translate-prompt/SKILL.md" "$dest" "$script" "$script"
+  if [ "$name" != "translate-prompt" ]; then
+    tmp="$dest.tmp.$$"
+    sed -e "s|^name: translate-prompt\$|name: $name|" "$dest" > "$tmp"
+    mv "$tmp" "$dest"
+    chmod 0644 "$dest" 2>/dev/null || true
+    grep -q "^name: $name\$" "$dest" || die "skill name was not rendered in $dest"
+  fi
 }
 
 remove_if_exists() {
@@ -174,6 +182,7 @@ if [ "$UNINSTALL" = 1 ]; then
   fi
   if want codex; then
     remove_if_exists "$CODEX_BASE/skills/translate-prompt/SKILL.md"
+    remove_if_exists "$CODEX_BASE/skills/translate/SKILL.md"
     remove_if_exists "$CODEX_BASE/prompts/translate.md"
     remove_if_exists "$CODEX_BASE/hooks/prompt-translate.json"
   fi
@@ -218,7 +227,7 @@ if want opencode; then
 fi
 
 if want codex; then
-  install_portable_skill "$CODEX_BASE/skills/translate-prompt/SKILL.md" "$SHARED_SCRIPT"
+  install_portable_skill "$CODEX_BASE/skills/translate/SKILL.md" "$SHARED_SCRIPT" translate
   if [ "$LEGACY" = 1 ]; then
     render_file "$ROOT/adapters/codex/prompts/translate.md" \
       "$CODEX_BASE/prompts/translate.md" "$SHARED_SCRIPT" "$SHARED_HOOK"

@@ -699,6 +699,7 @@ print(s.getsockname()[1])
 s.close()')"
   TRANSLATE_PROXY_LISTEN="127.0.0.1:$PROXY_PORT" \
     TRANSLATE_PROXY_UPSTREAM="$PROXY_UPSTREAM" \
+    TRANSLATE_PROXY_LOG= \
     TRANSLATE_PROXY_SCRIPT="$PROXY_FAKE" \
     python3 "$ROOT/proxy/translate_proxy.py" >/dev/null 2>&1 </dev/null &
   MOCK_PIDS="$MOCK_PIDS $!"

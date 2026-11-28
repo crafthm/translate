@@ -1,5 +1,5 @@
 ---
-name: translate-prompt
+name: translate
 description: Translate a non-English prompt into English, show the translation, then carry out the English version. Use when the user writes in a non-English language and expects the work to be done in English, or explicitly asks to translate the prompt before acting on it.
 allowed-tools: Bash(bash:*)
 disable-model-invocation: true

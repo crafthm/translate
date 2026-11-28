@@ -50,7 +50,7 @@ check_file "Claude skill installed" "$HOME/.claude/skills/translate-prompt/SKILL
 check_file "Claude hook template installed" "$HOME/.claude/hooks/prompt-translate.json"
 check_file "OpenCode command installed" "$OPENCODE_DIR/commands/translate.md"
 check_file "OpenCode skill installed" "$OPENCODE_DIR/skills/translate-prompt/SKILL.md"
-check_file "Codex skill installed" "$CODEX_HOME/skills/translate-prompt/SKILL.md"
+check_file "Codex skill installed" "$CODEX_HOME/skills/translate/SKILL.md"
 check_file "Codex legacy prompt installed" "$CODEX_HOME/prompts/translate.md"
 check_file "Codex hook template installed" "$CODEX_HOME/hooks/prompt-translate.json"
 check_file "Pi prompt installed" "$PI_CODING_AGENT_DIR/prompts/translate.md"
@@ -80,7 +80,7 @@ check_absent "Portable skill has no inline shell" '!`' "$PI_SKILLS_DIR/translate
 check_contains "Codex prompt substitutes \$ARGUMENTS" '$ARGUMENTS' "$CODEX_HOME/prompts/translate.md"
 # shellcheck disable=SC2016 # literal template variable
 check_contains "Pi prompt substitutes \$ARGUMENTS" '$ARGUMENTS' "$PI_CODING_AGENT_DIR/prompts/translate.md"
-check_contains "Portable skill is named translate-prompt" 'name: translate-prompt' "$CODEX_HOME/skills/translate-prompt/SKILL.md"
+check_contains "Codex skill is named translate" 'name: translate' "$CODEX_HOME/skills/translate/SKILL.md"
 
 json_ok=0
 if command -v python3 >/dev/null 2>&1; then
@@ -136,7 +136,7 @@ check_contains "Claude bare command points at shared script" "$TRANSLATE_INSTALL
 
 CODEX_PLUGIN="$ROOT/plugins/codex"
 check_file "Codex plugin manifest exists" "$CODEX_PLUGIN/.codex-plugin/plugin.json"
-check_file "Codex plugin skill exists" "$CODEX_PLUGIN/skills/translate-prompt/SKILL.md"
+check_file "Codex plugin skill exists" "$CODEX_PLUGIN/skills/translate/SKILL.md"
 check_file "Codex plugin hook exists" "$CODEX_PLUGIN/hooks/hooks.json"
 check_file "Codex marketplace exists" "$ROOT/.agents/plugins/marketplace.json"
 
@@ -156,8 +156,8 @@ check_contains "Codex marketplace points at plugin dir" '"source": "./plugins/co
 check_contains "Codex plugin exposes skills dir" '"skills": "./skills/"' "$CODEX_PLUGIN/.codex-plugin/plugin.json"
 check_contains "Codex hook uses PLUGIN_ROOT" '${PLUGIN_ROOT}/scripts/on-prompt-submit.sh' "$CODEX_PLUGIN/hooks/hooks.json"
 check_contains "Codex hook has Windows command" '"commandWindows"' "$CODEX_PLUGIN/hooks/hooks.json"
-check_absent "Codex skill has no inline shell" '!`' "$CODEX_PLUGIN/skills/translate-prompt/SKILL.md"
-check_absent "Codex skill has no install placeholder" '__TRANSLATE_SCRIPT__' "$CODEX_PLUGIN/skills/translate-prompt/SKILL.md"
+check_absent "Codex skill has no inline shell" '!`' "$CODEX_PLUGIN/skills/translate/SKILL.md"
+check_absent "Codex skill has no install placeholder" '__TRANSLATE_SCRIPT__' "$CODEX_PLUGIN/skills/translate/SKILL.md"
 
 if grep -q 'install\.sh' "$ROOT/scripts/install-target.sh"; then
   bad "install-target no longer depends on install.sh" "no install.sh reference" "reference found"

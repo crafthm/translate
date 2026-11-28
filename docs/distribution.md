@@ -27,7 +27,7 @@ skill 目录和 hook 协议都不一样。本项目的做法是：
 | 插件目录开发模式 | Claude Code、Codex | `claude --plugin-dir .`；Codex 添加本地 marketplace | 开发调试 |
 | 裸目录安装 | 全部 | `scripts/install-target.sh --target ...` | 兜底 / OpenCode / Pi |
 | Hook 配置合并 | Claude Code、Codex | `UserPromptSubmit` + `bash on-prompt-submit.sh` | 可选增强 |
-| Skill 目录复制 | Codex、OpenCode、Pi | `skills/translate-prompt/SKILL.md` | 与裸目录安装配合 |
+| Skill 目录复制 | Codex、OpenCode、Pi | `skills/translate-prompt/SKILL.md`（Codex 安装为 `skills/translate/`） | 与裸目录安装配合 |
 | 共享后端 + 环境变量 | 全部 | `TRANSLATE_SCRIPT`、`TRANSLATE_INSTALL_DIR` | 集成 / 自定义 |
 | 直接脚本调用 | 任意脚本、CI | `bash scripts/translate.sh` | 调试 / 自动化 |
 
@@ -106,7 +106,7 @@ bash scripts/install-target.sh --target all
 |---|---|---|
 | Claude | `~/.claude/commands/translate.md` | `~/.claude/skills/translate-prompt/SKILL.md` |
 | OpenCode | `~/.config/opencode/commands/translate.md` | `~/.config/opencode/skills/translate-prompt/SKILL.md` |
-| Codex | `~/.codex/prompts/translate.md`（仅 `--legacy-prompt`） | `~/.codex/skills/translate-prompt/SKILL.md` |
+| Codex | `~/.codex/prompts/translate.md`（仅 `--legacy-prompt`） | `~/.codex/skills/translate/SKILL.md` |
 | Pi | `~/.pi/agent/prompts/translate.md` | `~/.agents/skills/translate-prompt/SKILL.md` |
 
 共享后端默认安装到：
@@ -176,7 +176,7 @@ adapters/portable/skills/translate-prompt/SKILL.md
 ```
 
 安装器会把 `__TRANSLATE_SCRIPT__` 替换为共享脚本的绝对路径。Codex 插件内则直接使用
-`plugins/codex/skills/translate-prompt/SKILL.md`，脚本通过插件的 `scripts/` 目录定位。
+`plugins/codex/skills/translate/SKILL.md`，脚本通过插件的 `scripts/` 目录定位。
 
 ### 6. 共享后端 + 环境变量
 
@@ -232,7 +232,7 @@ TRANSLATE_FAILED: ... <<<ORIGINAL ... ORIGINAL>>>
 - `adapters/claude/commands/translate.md`：裸目录安装用，同样带内联 shell；
 - `adapters/codex/prompts/translate.md`：旧版兜底，不含内联 shell；
 - `adapters/pi/prompts/translate.md`：纯 Markdown prompt；
-- `adapters/portable/skills/translate-prompt/SKILL.md`：所有支持 skills 的 Agent 共用。
+- `adapters/portable/skills/translate-prompt/SKILL.md`：Claude、OpenCode、Pi 共用；Codex 安装时会改写 frontmatter 为 `name: translate`。
 
 ## 封装成 skill 合适吗？
 
@@ -245,16 +245,16 @@ TRANSLATE_FAILED: ... <<<ORIGINAL ... ORIGINAL>>>
 本项目采用：
 
 - Command 名：`translate`，例如 OpenCode 的 `/translate`；
-- Skill 名：`translate-prompt`，避免重名；
+- Skill 名：Codex 用 `translate`（`$translate`）；其余宿主用 `translate-prompt`，避免与 `/translate` 命令重名；
 - Claude 插件的命名空间入口是 `/prompt:translate`（skill 形式，用户显式调用）；
 - Claude 插件首次会话会自动生成裸 `/translate` 命令；
-- Codex 插件入口是 skill `translate-prompt`。
+- Codex 插件入口是 skill `translate`，调用形式 `$translate`。
 
 两种调用方式可以同时存在：
 
 ```text
 /translate 帮我重构这个函数        # command 方式（支持内联 shell 的宿主）
-使用 translate-prompt skill ...    # skill 方式（模型主动调用）
+使用 $translate ...                # Codex skill 方式
 ```
 
 ## 各 Agent 的具体形态
@@ -286,7 +286,7 @@ claude plugin validate --strict .
 
 ```text
 plugins/codex/.codex-plugin/plugin.json   # Codex 插件清单
-plugins/codex/skills/translate-prompt/    # skill
+plugins/codex/skills/translate/           # skill（Codex 用 $translate）
 plugins/codex/hooks/hooks.json            # 可选 hook
 plugins/codex/scripts/                    # 后端与 hook 脚本副本
 .agents/plugins/marketplace.json          # Codex marketplace

@@ -631,7 +631,7 @@ ORIGINAL>>>
 
 - [ ] 插件化（`.claude-plugin` + Skill）
 - [ ] 可选 `UserPromptSubmit` hook：自动检测 + 注入译文上下文
-- [ ] （实验）本地代理原型：真正替换 prompt
+- [x] （实验）本地代理原型：真正替换 prompt（`proxy/translate_proxy.py`，见 `docs/proxy.md`）
 - [ ] 性能与成本统计（延迟、token、缓存命中率）
 
 **退出标准**：插件可一键安装；自动模式有明确的延迟/成本开关，且不破坏正常英文交互。

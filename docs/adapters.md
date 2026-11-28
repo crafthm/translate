@@ -33,6 +33,7 @@ Claude Code 与 Codex 走插件市场（`claude plugin ...` / `codex plugin ...`
 - skill 和普通 prompt 模板本身不能执行 shell；它们只能指示模型调用 Bash/Shell 工具。
 - `UserPromptSubmit` hook 只能追加 context，**不能替换原始提示词**。因此 hook 注入译文后，模型仍然会看到原文。
 - Claude 的 `hooks.json` 不能直接给 OpenCode 或 Pi 使用；它们需要各自的 plugin / extension 宿主。
+- 若要求“**请求发出前替换提示词**”，各宿主的可行性不同：Claude 靠 command 内联 shell；OpenCode 的插件钩子暴露可变的 prompt / 请求 messages；Pi 的 `input` 事件支持 `{ action: "transform", text }`；**Codex 没有对应钩子**，只能走本地重写代理（`docs/proxy.md`）或 `codex exec` 包装。
 
 ## command 与 skill 的封装
 
@@ -43,13 +44,20 @@ Claude Code 与 Codex 走插件市场（`claude plugin ...` / `codex plugin ...`
 因此本项目采用：
 
 - command 名称：`translate`，即 `/translate`；
-- 通用 skill 名称：`translate-prompt`，安装目录如 `~/.codex/skills/translate-prompt/SKILL.md`；
-- Claude 插件本身仍然只暴露 skill `translate`，插件清单中的 `commands` 为空，避免同名冲突。
+- Codex 的 skill 名称：`translate`（`~/.codex/skills/translate/SKILL.md`），调用形式 `$translate`，
+  这样四个宿主的对外名字都是 `translate`；
+- Claude、OpenCode、Pi 的通用 skill 名称仍是 `translate-prompt`，因为它们同时安装了
+  `/translate` 命令，同名会冲突；用户实际使用的仍是 `/translate`；
+- Claude 插件本身只暴露 skill `translate`，插件清单中的 `commands` 为空。
 
-两种调用方式：
+对外统一为 `translate`，调用符号随宿主而定：
 
-- command 方式：`/translate 帮我重构这个函数`，适合 Claude、OpenCode 等支持命令模板的宿主；
-- skill 方式：让 agent 使用 `translate-prompt` skill，适合 Codex、Pi 以及支持 skills 的其它宿主。
+| 宿主 | 调用方式 |
+|---|---|
+| Claude Code | `/translate 帮我重构这个函数` |
+| Codex | `$translate 帮我重构这个函数`（或 `/skills` 选 `translate`） |
+| OpenCode | `/translate 帮我重构这个函数` |
+| Pi | `/translate 帮我重构这个函数` |
 
 skill 的正文只写“如何调用脚本、如何解析输出、失败时如何降级”，不复制翻译逻辑。这样脚本升级后所有 agent 自动受益。
 
@@ -114,6 +122,14 @@ TRANSLATE_AUTO=1
 ```
 
 注意：hook 不会替换原提示词，只会追加英文译文。
+
+其它行为细节：
+
+- 静默跳过：斜杠命令、英文提示词、检测失败、翻译失败；
+- 延迟开关：`TRANSLATE_AUTO_TIMEOUT`（默认 5 秒；检测与翻译各一次），hook 总超时 15 秒；
+- 注入内容最多 4000 字符；启用后每次提交都会触发一次本地检测；
+- OpenCode 与 Pi 的 hook 需要各自的插件/扩展宿主；共享脚本位于
+  `${XDG_DATA_HOME:-$HOME/.local/share}/prompt-translate/on-prompt-submit.sh`。
 
 ## Windows 上的 shell 执行
 
@@ -199,7 +215,7 @@ bash scripts/install-target.sh --target all
 |---|---|---|
 | Claude | `~/.claude/commands/translate.md` | `~/.claude/skills/translate-prompt/SKILL.md` |
 | OpenCode | `~/.config/opencode/commands/translate.md` | `~/.config/opencode/skills/translate-prompt/SKILL.md` |
-| Codex | `~/.codex/prompts/translate.md`（仅 `--legacy-prompt`） | `~/.codex/skills/translate-prompt/SKILL.md` |
+| Codex | `~/.codex/prompts/translate.md`（仅 `--legacy-prompt`） | `~/.codex/skills/translate/SKILL.md` |
 | Pi | `~/.pi/agent/prompts/translate.md` | `~/.agents/skills/translate-prompt/SKILL.md` |
 
 共享脚本默认安装到：
@@ -209,6 +225,20 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/prompt-translate/translate.sh
 ```
 
 可用 `TRANSLATE_INSTALL_DIR` 覆盖。
+
+## 输出协议
+
+`translate.sh` 永远 `exit 0`，状态只通过 stdout 表达，避免中断 `/translate`：
+
+| 输出 | 含义 |
+|---|---|
+| `<译文>` | 成功（默认模式） |
+| `TRANSLATE_META lang=zh name=Chinese target=English engine=api cached=0` + `<<<TRANSLATION ... TRANSLATION>>>` | 成功（`--meta`） |
+| `TRANSLATE_SKIPPED\n<原文>` | 无需翻译，直接执行 |
+| `TRANSLATE_EMPTY: <hint>` | 没有输入 |
+| `TRANSLATE_FAILED: <hint>` + `<<<ORIGINAL ... ORIGINAL>>>` | 翻译失败，回显原文供降级 |
+
+所有路径均 `exit 0`；失败信息不会以非零退出码中断调用方。
 
 ## 已知限制
 
