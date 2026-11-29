@@ -151,6 +151,11 @@ else
   bad "Codex plugin hook script matches root" "identical files" "drifted"
 fi
 
+if grep -qF 'marketplace add /translate' "$ROOT/README.md" "$ROOT/README.zh.md"; then
+  bad "docs use a resolvable marketplace source" "owner/repo or a real path" "found 'marketplace add /translate'"
+else
+  ok "docs use a resolvable marketplace source"
+fi
 check_contains "Codex marketplace lists plugin" '"name": "prompt"' "$ROOT/.agents/plugins/marketplace.json"
 check_contains "Codex marketplace points at plugin dir" '"source": "./plugins/codex"' "$ROOT/.agents/plugins/marketplace.json"
 check_contains "Codex plugin exposes skills dir" '"skills": "./skills/"' "$CODEX_PLUGIN/.codex-plugin/plugin.json"

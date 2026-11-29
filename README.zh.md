@@ -2,29 +2,16 @@
 
 [English](README.md) | **中文**
 
-## 项目简介
+## 1. 项目简介
 
 一个coding agent的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的提示发给大模型。
 
 
-### 工作原理
-
-```text
-/translate <prompt>
-      │
-      ▼
-command / skill / hook 适配器  薄封装：内联 shell、状态分支、展示格式
-      │  stdin（带随机分隔符的 heredoc）
-      ▼
-scripts/translate.sh           语言检测 → 缓存 → 后端翻译 → 协议输出
-      │
-      ▼
-api | claude | google | azure | amazon | passthru   翻译后端
-```
-
-## 使用
+## 2. 使用
 
 在常用的工具里触发翻译后，仅将译文发送给大模型。
+
+
 
 | 你在用 | 怎么用 |
 |---|---|
@@ -33,8 +20,7 @@ api | claude | google | azure | amazon | passthru   翻译后端
 | OpenCode | `/translate 帮我给这个函数加错误处理` |
 | Pi | `/translate 帮我给这个函数加错误处理` |
 
-
-## 安装
+## 3. 安装
 
 推荐用宿主 agent 的插件市场安装。插件已经把 skill、hook 和 `scripts/translate.sh` 打包在一起，
 不需要先运行 `install.sh`，也不需要在安装期改写脚本路径。
@@ -53,23 +39,19 @@ claude plugin marketplace add crafthm/translate
 claude plugin install prompt@turbosnail-translate
 ```
 
-安装后可用 `/prompt:translate`。`UserPromptSubmit` hook 默认关闭，需要时在环境变量或
-`~/.config/claude-translate/config` 中设置 `TRANSLATE_AUTO=1` 开启。更新用
-`claude plugin update prompt@turbosnail-translate`。
-
-首次会话时，`SessionStart` hook 会自动写入裸命令 `~/.claude/commands/translate.md`，
-不会覆盖已存在的同名文件；如果只想用带命名空间的 `/prompt:translate`，删除该文件即可。
-
 ### Codex CLI
 
 ```bash
-codex plugin marketplace add /translate
+codex plugin marketplace add crafthm/translate
 codex plugin add prompt@turbosnail-translate
 ```
 
-`codex plugin list` 可查看已安装插件，`codex plugin remove
-prompt@turbosnail-translate` 可卸载。插件包含 `translate` skill（用 `$translate` 调用）和同一个可选 hook。
-Codex 没有 command 内联 shell 的预执行能力，因此 skill 会要求模型通过 shell 工具调用翻译脚本。
+如果用的是本地克隆，把仓库路径换成实际目录：
+
+```bash
+codex plugin marketplace add /path/to/translate
+codex plugin add prompt@turbosnail-translate
+```
 
 ### OpenCode 与 Pi
 
@@ -92,6 +74,20 @@ bash scripts/install-target.sh --target all --uninstall
 ```
 。
 
+### 工作原理
+
+```text
+/translate <prompt>
+      │
+      ▼
+command / skill / hook 适配器  薄封装：内联 shell、状态分支、展示格式
+      │  stdin（带随机分隔符的 heredoc）
+      ▼
+scripts/translate.sh           语言检测 → 缓存 → 后端翻译 → 协议输出
+      │
+      ▼
+api | claude | google | azure | amazon | passthru   翻译后端
+```
 
 ## 支持的翻译接口与调用方式
 
