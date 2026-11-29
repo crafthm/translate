@@ -72,22 +72,8 @@ bash scripts/install-target.sh --target all --uninstall
 ```
 。
 
-### 工作原理
 
-```text
-/translate <prompt>
-      │
-      ▼
-command / skill / hook 适配器  薄封装：内联 shell、状态分支、展示格式
-      │  stdin（带随机分隔符的 heredoc）
-      ▼
-scripts/translate.sh           语言检测 → 缓存 → 后端翻译 → 协议输出
-      │
-      ▼
-api | claude | google | azure | amazon | passthru   翻译后端
-```
-
-## 支持的翻译接口与调用方式
+## 4. 翻译引擎
 
 脚本支持多种翻译接口。`auto` 会根据已配置的凭证自动选择；也可以用
 `--backend <name>` 或 `TRANSLATE_BACKEND=<name>` 显式指定。
