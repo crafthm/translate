@@ -13,6 +13,7 @@
 #       --meta            emit TRANSLATE_META + <<<TRANSLATION fences (v0.2)
 #       --detect          print "lang=<code> name=<name> need=<0|1>" and exit
 #       --stats           print a summary of the statistics file and exit
+#       --status          show provider configuration and connectivity
 #   -h, --help            show help
 #       --version         print the script version
 #
@@ -40,6 +41,7 @@
 #   TRANSLATE_CONFIG         config file, default ${XDG_CONFIG_HOME:-~/.config}/claude-translate/config
 #   TRANSLATE_STATS          1 to record latency/token/cache stats, default 0
 #   TRANSLATE_STATS_FILE     default ${TRANSLATE_CACHE_DIR}/stats.tsv
+#   TRANSLATE_STATUS_TIMEOUT seconds per status connectivity probe, default 5
 #   TRANSLATE_FORCE          1 to translate even ASCII input (used by tests)
 #   TRANSLATE_DEBUG          1 for stderr diagnostics
 #
@@ -135,6 +137,7 @@ Options:
       --meta             emit TRANSLATE_META and <<<TRANSLATION fences
       --detect           print the detected language and exit
       --stats            print a summary of recorded statistics
+      --status           show provider configuration and connectivity
   -h, --help             show this help
       --version          print the script version
 
@@ -142,7 +145,8 @@ Environment: TRANSLATE_BACKEND, TRANSLATE_TO, TRANSLATE_MODEL, TRANSLATE_TIMEOUT
              TRANSLATE_MAX_TOKENS, TRANSLATE_MAX_BYTES, TRANSLATE_CACHE,
              TRANSLATE_CACHE_DIR, TRANSLATE_CACHE_TTL, TRANSLATE_SKIP_ASCII,
              TRANSLATE_LATIN, TRANSLATE_CONFIG, TRANSLATE_STATS,
-             TRANSLATE_STATS_FILE, TRANSLATE_FORCE, TRANSLATE_DEBUG,
+             TRANSLATE_STATS_FILE, TRANSLATE_STATUS_TIMEOUT, TRANSLATE_FORCE,
+             TRANSLATE_DEBUG,
              TRANSLATE_GOOGLE_API_KEY, TRANSLATE_AZURE_KEY, TRANSLATE_AZURE_REGION,
              TRANSLATE_AMAZON_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
 EOF
@@ -220,6 +224,7 @@ HAVE_TEXT=0
 META=0
 DETECT_ONLY=0
 STATS_ONLY=0
+STATUS_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -234,6 +239,7 @@ while [ $# -gt 0 ]; do
     --meta) META=1; shift ;;
     --detect) DETECT_ONLY=1; shift ;;
     --stats) STATS_ONLY=1; shift ;;
+    --status) STATUS_ONLY=1; shift ;;
     --) shift
         if [ $# -gt 0 ]; then TEXT="${TEXT:+$TEXT }$*"; HAVE_TEXT=1; fi
         break ;;
@@ -256,7 +262,9 @@ while [ -n "$TEXT" ] && [ "${TEXT: -1}" = $'\n' ]; do
   TEXT="${TEXT%$'\n'}"
 done
 
-if [ -z "${TEXT//[[:space:]]/}" ]; then
+if [ "$STATUS_ONLY" = "1" ]; then
+  : # printed from main after all helper functions are defined
+elif [ -z "${TEXT//[[:space:]]/}" ]; then
   printf 'TRANSLATE_EMPTY: no text provided. Usage: /translate <your prompt>\n'
   exit 0
 fi
@@ -492,6 +500,128 @@ pick_model() {
   else
     printf '%s' "claude-haiku-4-5"
   fi
+}
+
+# ------------------------------------------------------------- status -------
+
+status_curl_reason() {
+  case "$1" in
+    6)  printf 'DNS failure' ;;
+    7)  printf 'connection refused' ;;
+    28) printf 'timeout' ;;
+    35) printf 'TLS handshake failure' ;;
+    60) printf 'TLS certificate failure' ;;
+    *)  printf 'curl exit %s' "$1" ;;
+  esac
+}
+
+# Reachability only: any HTTP response proves DNS/TLS/HTTP works. 401/403 is
+# expected for providers whose credentials are not configured. This function
+# never sends prompt text and never prints credentials.
+status_probe() {
+  local url="$1" timeout="${TRANSLATE_STATUS_TIMEOUT:-5}" out rc http secs
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'unknown (curl not found)'
+    return 0
+  fi
+  case "$timeout" in ''|*[!0-9]*|0) timeout=5 ;; esac
+  out="$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' \
+    --connect-timeout "$timeout" --max-time "$timeout" -X GET "$url" 2>/dev/null)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'unreachable (%s)' "$(status_curl_reason "$rc")"
+    return 0
+  fi
+  http="${out%% *}"
+  secs="${out#* }"
+  case "$http" in
+    2*|3*) printf 'ok (HTTP %s, %ss)' "$http" "$secs" ;;
+    401|403) printf 'reachable (HTTP %s, auth/denied, %ss)' "$http" "$secs" ;;
+    5*) printf 'reachable (HTTP %s, server error, %ss)' "$http" "$secs" ;;
+    *) printf 'reachable (HTTP %s, %ss)' "$http" "$secs" ;;
+  esac
+}
+
+status_selected() {
+  [ "$1" = "$ACTIVE_BACKEND" ] && printf '  <- selected'
+}
+
+print_status() {
+  local active base google_endpoint azure_endpoint azure_reg amazon_endpoint amazon_reg
+  local claude_path claude_version cfg
+
+  active="$(resolve_backend)"
+  ACTIVE_BACKEND="$active"
+
+  printf 'translate status\n'
+  if [ -r "$CONFIG_FILE" ]; then
+    printf 'config file: %s (found)\n' "$CONFIG_FILE"
+  else
+    printf 'config file: %s (missing)\n' "$CONFIG_FILE"
+  fi
+  printf 'target:      %s\n' "$TARGET"
+  if [ "$(normalize_backend "$BACKEND")" = "auto" ]; then
+    printf 'backend:     auto -> %s\n' "$active"
+  else
+    printf 'backend:     %s\n' "$active"
+  fi
+  printf '\n'
+
+  base="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
+  base="${base%/}"
+  if [ "${base%/v1}" != "$base" ]; then base="${base%/v1}"; fi
+  if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then cfg=yes; else cfg=no; fi
+  printf 'api / haiku%s\n' "$(status_selected api)"
+  printf '  configured:   %s\n' "$cfg"
+  printf '  endpoint:     %s/v1/messages\n' "$base"
+  printf '  model:        %s\n' "$(pick_model)"
+  printf '  connectivity: %s\n\n' "$(status_probe "$base/v1/messages")"
+
+  google_endpoint="${TRANSLATE_GOOGLE_ENDPOINT:-https://translation.googleapis.com}"
+  google_endpoint="${google_endpoint%/}"
+  if [ -n "$(google_key)" ]; then cfg=yes; else cfg=no; fi
+  printf 'google%s\n' "$(status_selected google)"
+  printf '  configured:   %s\n' "$cfg"
+  printf '  endpoint:     %s/language/translate/v2\n' "$google_endpoint"
+  printf '  model:        google-translate-v2\n'
+  printf '  connectivity: %s\n\n' "$(status_probe "$google_endpoint/language/translate/v2")"
+
+  azure_endpoint="${TRANSLATE_AZURE_ENDPOINT:-https://api.cognitive.microsofttranslator.com}"
+  azure_endpoint="${azure_endpoint%/}"
+  azure_reg="$(azure_region)"
+  if [ -n "$azure_reg" ]; then :; else azure_reg="(not set)"; fi
+  if [ -n "$(azure_key)" ]; then cfg=yes; else cfg=no; fi
+  printf 'azure%s\n' "$(status_selected azure)"
+  printf '  configured:   %s\n' "$cfg"
+  printf '  endpoint:     %s/translate?api-version=3.0&to=en\n' "$azure_endpoint"
+  printf '  model:        azure-translator-v3\n'
+  printf '  region:       %s\n' "$azure_reg"
+  printf '  connectivity: %s\n\n' "$(status_probe "$azure_endpoint/translate?api-version=3.0&to=en")"
+
+  amazon_reg="${TRANSLATE_AMAZON_REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}}"
+  amazon_endpoint="${TRANSLATE_AMAZON_ENDPOINT:-https://translate.${amazon_reg}.amazonaws.com}"
+  amazon_endpoint="${amazon_endpoint%/}"
+  if amazon_credentials_present; then cfg=yes; else cfg=no; fi
+  printf 'amazon%s\n' "$(status_selected amazon)"
+  printf '  configured:   %s\n' "$cfg"
+  printf '  endpoint:     %s/\n' "$amazon_endpoint"
+  printf '  model:        amazon-translate\n'
+  printf '  region:       %s\n' "$amazon_reg"
+  printf '  connectivity: %s\n\n' "$(status_probe "$amazon_endpoint/")"
+
+  claude_path="$(command -v claude 2>/dev/null || true)"
+  if [ -n "$claude_path" ]; then
+    cfg=yes
+    claude_version="$(timeout 3 claude --version 2>/dev/null | head -n 1 || true)"
+  else
+    cfg=no
+    claude_version="(not available)"
+  fi
+  printf 'claude CLI%s\n' "$(status_selected claude)"
+  printf '  configured:   %s\n' "$cfg"
+  printf '  command:      %s\n' "${claude_path:-not found}"
+  printf '  version:      %s\n' "${claude_version:-unknown}"
+  printf '  note:         fallback when no API key; uses Claude Code settings\n'
 }
 
 json_engine() {
@@ -1034,6 +1164,11 @@ translate_chunked() {
 }
 
 # ------------------------------------------------------------------ main -----
+
+if [ "$STATUS_ONLY" = "1" ]; then
+  print_status
+  exit 0
+fi
 
 # Language detection runs before the skip/cache decisions; it is local and
 # deterministic (no network) and only decides whether translation is needed.

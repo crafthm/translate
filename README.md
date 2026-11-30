@@ -229,6 +229,35 @@ timeout "$TRANSLATE_TIMEOUT" claude -p "$text" --tools "" --append-system-prompt
 
 `--tools ""` disables every tool in the nested session so it cannot touch project files. This backend starts slowly and consumes session quota; use it only when no API key is available.
 
+### Status check
+
+Use `translate.sh --status` (or `$translate status` in Codex, `/translate status` in Claude Code) to inspect the Haiku/Anthropic, Google, Azure, and Amazon configuration and endpoint reachability:
+
+```bash
+bash scripts/translate.sh --status
+```
+
+Example output:
+
+```text
+translate status
+config file: /home/me/.config/claude-translate/config (missing)
+target:      English
+backend:     auto -> claude
+
+api / haiku
+  configured:   no
+  endpoint:     https://api.anthropic.com/v1/messages
+  model:        claude-haiku-4-5
+  connectivity: reachable (HTTP 405, 0.18s)
+...
+```
+
+- The check performs a GET reachability probe only; it never sends prompt text or creates translation requests.
+- Credentials are reported as `configured: yes/no`; secret values are never printed.
+- `HTTP 401/403` means the endpoint is reachable but credentials are missing or unauthorized; `unreachable (curl exit ...)` means DNS/TLS/connect failed.
+- `TRANSLATE_STATUS_TIMEOUT` sets the per-probe timeout (default 5 seconds).
+
 ### `google` backend
 
 Google Cloud Translation (Basic/v2), API-key auth:

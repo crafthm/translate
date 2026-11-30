@@ -135,6 +135,51 @@ eq "-- terminates option parsing, later flags are text" "--bogus-flag" "$out"
 out="$(printf '你好' | run_in --to)"
 has_prefix "missing option argument is rejected" "$out" "TRANSLATE_FAILED"
 
+echo "== --status =="
+
+status_env=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
+  -u TRANSLATE_GOOGLE_API_KEY -u GOOGLE_TRANSLATE_API_KEY \
+  -u TRANSLATE_AZURE_KEY -u AZURE_TRANSLATOR_KEY \
+  -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+  TRANSLATE_STATUS_TIMEOUT=1 \
+  ANTHROPIC_BASE_URL=http://127.0.0.1:9 \
+  TRANSLATE_GOOGLE_ENDPOINT=http://127.0.0.1:9 \
+  TRANSLATE_AZURE_ENDPOINT=http://127.0.0.1:9 \
+  TRANSLATE_AMAZON_ENDPOINT=http://127.0.0.1:9)
+
+out="$(printf '' | "${status_env[@]}" bash "$SCRIPT" --status)"
+case "$out" in
+  *'translate status'*'api / haiku'*'google'*'azure'*'amazon'*'claude CLI'*)
+    ok "--status lists all provider sections" ;;
+  *)
+    bad "--status lists all provider sections" "provider sections" "$out" ;;
+esac
+case "$out" in
+  *'connectivity: unreachable ('*)
+    ok "--status reports unreachable probes" ;;
+  *)
+    bad "--status reports unreachable probes" "unreachable (<reason>)" "$out" ;;
+esac
+
+out="$(printf '' | "${status_env[@]}" \
+  ANTHROPIC_API_KEY=sk-status-secret \
+  TRANSLATE_GOOGLE_API_KEY=google-status-secret \
+  TRANSLATE_AZURE_KEY=azure-status-secret \
+  TRANSLATE_AZURE_REGION=eastus \
+  AWS_ACCESS_KEY_ID=AKIDSTATUS AWS_SECRET_ACCESS_KEY=aws-status-secret \
+  bash "$SCRIPT" --status)"
+case "$out" in
+  *'api / haiku'*'configured:   yes'*)
+    ok "--status reports configured providers" ;;
+  *)
+    bad "--status reports configured providers" "configured:   yes" "$out" ;;
+esac
+if printf '%s' "$out" | grep -q 'status-secret'; then
+  bad "--status never prints credential values" "no secret values" "secret value found"
+else
+  ok "--status never prints credential values"
+fi
+
 echo "== cache permissions =="
 
 if stat -c '%a' "$TMP" >/dev/null 2>&1; then
@@ -833,6 +878,12 @@ if grep -q 'TRANSLATE_META' "$COMMAND"; then
   ok "template handles the TRANSLATE_META branch"
 else
   bad "template handles the TRANSLATE_META branch" "TRANSLATE_META" "not found"
+fi
+
+if grep -q -- '--status' "$COMMAND"; then
+  ok "template exposes the status subcommand"
+else
+  bad "template exposes the status subcommand" "--status" "not found"
 fi
 
 if grep -q 'detected:' "$COMMAND"; then

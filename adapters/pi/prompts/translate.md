@@ -7,6 +7,8 @@ The text to translate is:
 
 $ARGUMENTS
 
+If that text is exactly `status`, do not translate it. Run `bash "__TRANSLATE_SCRIPT__" --status` and show its output unchanged.
+
 Pi prompt templates do not execute shell. Use the available shell/bash tool yourself:
 
 ```bash

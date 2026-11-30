@@ -13,6 +13,8 @@ TRANSLATE_OUTPUT>>>
 
 按顺序判断并执行下面的规则：
 
+0. 若 `$ARGUMENTS` 恰好是 `status`：不要翻译它。运行 `bash "$HOME/.claude/scripts/claude-translate/translate.sh" --status`（插件安装时请用各自的脚本路径），原样展示输出后停止。
+
 1. 若块内容以 `TRANSLATE_EMPTY` 开头：用户没有提供提示词。只回复一句简短说明，提示使用 `/translate <提示词>`，不要做其他事。
 
 2. 若块内容以 `TRANSLATE_SKIPPED` 开头：原文已是英文（或无需翻译），跳过翻译展示。直接执行标记之后的原文。

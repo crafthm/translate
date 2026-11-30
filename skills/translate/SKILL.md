@@ -15,6 +15,8 @@ TRANSLATE_OUTPUT>>>
 
 按顺序判断并执行下面的规则：
 
+0. 若用户参数恰好是 `status`：不要翻译它。运行 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/translate.sh" --status`，原样展示输出后停止。
+
 1. 若块内容以 `TRANSLATE_EMPTY` 开头：用户没有提供提示词。只回复一句简短说明，提示使用 `/prompt:translate <提示词>`，不要做其他事。
 
 2. 若块内容以 `TRANSLATE_SKIPPED` 开头：原文已是英文（或无需翻译），跳过翻译展示。直接执行标记之后的原文。

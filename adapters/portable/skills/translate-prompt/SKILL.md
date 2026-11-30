@@ -6,7 +6,9 @@ allowed-tools: Bash(bash:*)
 
 The text to translate is the skill invocation arguments, or the user's message that led you to this skill.
 
-Run the shared translator with the text as stdin, using a quoted heredoc. Pick a delimiter that does not appear in the text; the example uses one already reserved for this adapter:
+If the invocation arguments are exactly `status`, do not translate them. Run `bash "__TRANSLATE_SCRIPT__" --status` and show its output unchanged.
+
+Otherwise, run the shared translator with the text as stdin, using a quoted heredoc. Pick a delimiter that does not appear in the text; the example uses one already reserved for this adapter:
 
 ```bash
 bash "__TRANSLATE_SCRIPT__" --meta <<'__TRANSLATE_INPUT_EOF_a91f__'

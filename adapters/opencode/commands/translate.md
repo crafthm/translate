@@ -12,6 +12,8 @@ TRANSLATE_OUTPUT>>>
 
 Apply these rules in order.
 
+0. If `$ARGUMENTS` is exactly `status`, do not translate it. Run `bash "__TRANSLATE_SCRIPT__" --status` and show its output unchanged.
+
 1. If the block starts with `TRANSLATE_EMPTY`: no prompt was provided. Reply briefly that `/translate <prompt>` is required.
 
 2. If the block starts with `TRANSLATE_SKIPPED`: the text is already English (or does not need translation). Execute the original text after the marker.

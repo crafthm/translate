@@ -10,7 +10,13 @@ The translator is this plugin's `scripts/translate.sh`. Resolve the plugin root 
 - If `PLUGIN_ROOT` or `CODEX_PLUGIN_ROOT` is set in the environment, use it.
 - Otherwise this file is `<plugin-root>/skills/translate-prompt/SKILL.md`, so the plugin root is two directories above this file. Use the absolute path of this SKILL.md that the client gave you.
 
-Run the shared translator with the user's text on stdin and a quoted heredoc. Pick a delimiter that does not appear in the text; the example uses one reserved for this adapter:
+If the user's invocation arguments are exactly `status`, do not translate it. Run the translator's status command and show its output unchanged:
+
+```bash
+bash "$plugin_root/scripts/translate.sh" --status
+```
+
+Otherwise, run the shared translator with the user's text on stdin and a quoted heredoc. Pick a delimiter that does not appear in the text; the example uses one reserved for this adapter:
 
 ```bash
 plugin_root="${PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}"

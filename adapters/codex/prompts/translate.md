@@ -7,7 +7,9 @@ The text to translate is:
 
 $ARGUMENTS
 
-Use the shell tool to run the shared translator with that text as stdin. Use a quoted heredoc and a delimiter that does not occur in the text:
+If that text is exactly `status`, do not translate it. Run `bash "__TRANSLATE_SCRIPT__" --status` and show its output unchanged.
+
+Otherwise, use the shell tool to run the shared translator with that text as stdin. Use a quoted heredoc and a delimiter that does not occur in the text:
 
 ```bash
 bash "__TRANSLATE_SCRIPT__" --meta <<'__TRANSLATE_INPUT_EOF_a91f__'

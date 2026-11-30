@@ -4,7 +4,7 @@
 
 ## 1. 项目简介
 
-一个coding agent的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的提示发给大模型。
+一个coding agent的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并只将发给大模型。
 
 
 ## 2. 使用
@@ -23,7 +23,7 @@
 推荐用宿主 agent 的插件市场安装。插件已经把 skill、hook 和 `scripts/translate.sh` 打包在一起，
 不需要先运行 `install.sh`，也不需要在安装期改写脚本路径。
 
-### Claude Code
+### 安装到Claude Code
 
 ```text
 /plugin marketplace add crafthm/translate
@@ -37,7 +37,7 @@ claude plugin marketplace add crafthm/translate
 claude plugin install prompt@turbosnail-translate
 ```
 
-### Codex CLI
+### 安装到Codex CLI
 
 ```bash
 codex plugin marketplace add crafthm/translate
@@ -51,7 +51,7 @@ codex plugin marketplace add /path/to/translate
 codex plugin add prompt@turbosnail-translate
 ```
 
-### OpenCode 与 Pi
+### 安装到OpenCode 与 Pi
 
 OpenCode 和 Pi 目前没有本项目的插件市场入口，直接安装薄适配器：
 
@@ -154,6 +154,35 @@ timeout "$TRANSLATE_TIMEOUT" claude -p "$text" --tools "" --append-system-prompt
 ```
 
 `--tools ""` 禁用嵌套会话的全部工具，避免触及项目文件；该后端启动较慢并消耗会话额度，仅在无 API key 时使用。
+
+### 状态检查
+
+用 `translate.sh --status`（Codex 中可用 `$translate status`，Claude Code 中可用 `/translate status`）查看 Haiku/Anthropic、Google、Azure、Amazon 的配置和端点连通性：
+
+```bash
+bash scripts/translate.sh --status
+```
+
+输出示例：
+
+```text
+translate status
+config file: /home/me/.config/claude-translate/config (missing)
+target:      English
+backend:     auto -> claude
+
+api / haiku
+  configured:   no
+  endpoint:     https://api.anthropic.com/v1/messages
+  model:        claude-haiku-4-5
+  connectivity: reachable (HTTP 405, 0.18s)
+...
+```
+
+- 状态检查只对端点做 GET 可达性探测，不发送提示词，也不产生翻译请求；
+- 密钥只显示 `configured: yes/no`，不会输出明文；
+- `HTTP 401/403` 表示网络可达，但凭据未配置或无权限；`unreachable (curl exit ...)` 才表示 DNS/TLS/连接失败；
+- `TRANSLATE_STATUS_TIMEOUT` 控制每个探测的超时，默认 5 秒。
 
 ### `google` 后端
 
