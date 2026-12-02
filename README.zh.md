@@ -18,7 +18,7 @@
 | OpenCode | `/translate 帮我给这个函数加错误处理` |
 | Pi | `/translate 帮我给这个函数加错误处理` |
 
-## 3. 安装
+## 3. 安装与升级
 
 推荐用宿主 agent 的插件市场安装。插件已经把 skill、hook 和 `scripts/translate.sh` 打包在一起，
 不需要先运行 `install.sh`，也不需要在安装期改写脚本路径。
@@ -60,6 +60,48 @@ bash scripts/install-target.sh --target opencode
 bash scripts/install-target.sh --target pi
 ```
 
+### 升级
+
+升级方式与安装方式对应。先拿到新代码（本地克隆的仓库先 `git pull`）。
+
+**Claude Code（插件市场）**
+
+```bash
+claude plugin marketplace update turbosnail-translate   # Git 源：先刷新市场快照
+claude plugin update prompt@turbosnail-translate
+```
+
+生效方式：`claude plugin update` 标注 `restart required`，需要**重启 Claude Code**（新会话）
+才会加载新版本；`claude plugin list` 可核对版本号。
+
+**Codex CLI（插件市场）**
+
+```bash
+codex plugin marketplace upgrade turbosnail-translate   # 仅 Git 源需要；本地路径市场不适用
+codex plugin add prompt@turbosnail-translate
+```
+
+生效方式：Codex 会把插件**复制**到 `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`，
+直接改仓库文件不会生效；重新 `add` 会覆盖该缓存（版本号不变也会覆盖）。升级后在**新会话**生效。
+如果 `hooks/hooks.json` 有改动，Codex 会重新要求信任该 hook（记录在 `~/.codex/.hook-trust`）。
+用本地路径添加市场时，`marketplace upgrade` 会报 `not configured as a Git marketplace`，属正常现象，
+直接重跑 `codex plugin add` 即可；`codex plugin list` 可核对版本号。
+
+**OpenCode / Pi（薄适配器）**
+
+```bash
+bash scripts/install-target.sh --target opencode
+bash scripts/install-target.sh --target pi
+```
+
+生效方式：安装器会重新渲染命令/提示词模板，并覆盖共享脚本
+`${XDG_DATA_HOME:-~/.local/share}/prompt-translate/translate.sh`。共享脚本在下一次调用时立即生效；
+命令和提示词模板在**新会话**读取，宿主已在运行的话建议重启。
+
+> 发布新版本时，`.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json`、
+> `.agents/plugins/marketplace.json`、`plugins/codex/.codex-plugin/plugin.json` 里的版本号需要同步；
+> `plugins/codex/scripts/*` 也要与 `scripts/*` 保持一致（CI 用 `cmp` 校验）。
+
 
 ### 脚本安装
 
@@ -70,7 +112,9 @@ bash scripts/install-target.sh --target claude   # ~/.claude/commands + ~/.claud
 bash scripts/install-target.sh --target all      # 所有适配器
 bash scripts/install-target.sh --target all --uninstall
 ```
-。
+
+升级：重新执行对应目标的命令即可覆盖旧文件。命令和 skill 在新会话生效，
+共享脚本 `translate.sh` 在下一次调用时生效。
 
 
 ## 4. 翻译引擎
