@@ -4,7 +4,7 @@
 
 ## 1. 项目简介
 
-一个coding agent的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的提示发给大模型。
+一个Agent的提示词翻译插件。它会自动检测提示词语言并翻译提示词，并将翻译后的提示发给大模型。
 
 
 ## 2. 使用
@@ -25,31 +25,38 @@
 
 ### Claude Code
 
-```text
-/plugin marketplace add crafthm/translate
-/plugin install prompt@turbosnail-translate
-```
-
-或在 shell 中：
+在shell中执行：
 
 ```bash
 claude plugin marketplace add crafthm/translate
 claude plugin install prompt@turbosnail-translate
 ```
 
+或者，在claude code中执行：
+```text
+/plugin marketplace add crafthm/translate
+/plugin install prompt@turbosnail-translate
+```
+
+
+
 ### Codex CLI
 
+在shell中执行：
 ```bash
 codex plugin marketplace add crafthm/translate
 codex plugin add prompt@turbosnail-translate
 ```
 
-如果用的是本地克隆，把仓库路径换成实际目录：
+或者，在 Codex 交互界面中：
 
-```bash
-codex plugin marketplace add /path/to/translate
-codex plugin add prompt@turbosnail-translate
+```text
+/plugins
 ```
+
+打开插件列表后切到 `Add Marketplace`，输入 `crafthm/translate` 添加市场；添加完成后切到
+`turbosnail-translate`，按界面提示安装 `Prompt Translate`。
+
 
 ### OpenCode 与 Pi
 
@@ -260,89 +267,6 @@ tokens: input 0  output 0
 backends: passthru=2 none=1
 ```
 
-## 7. 实验特性：本地重写代理
 
-`proxy/translate_proxy.py` 是唯一能在 Codex 上保证"**模型只看到译文**"的方式：
-它在 HTTP 层改写请求体，而不是依赖宿主的扩展点。
-
-**代理是为 Codex 准备的**：OpenCode（`prompt` / `context` 钩子）和 Pi
-（`input` 事件的 `{ action: "transform" }`）都能在插件里原生改写，Claude Code
-也能用 command 模板做到；只有 Codex 需要绕到网络层。
-
-- 同时支持 `POST /v1/responses`（Codex）与 `POST /v1/messages`（Claude Code）；
-- 改写**所有** `role: "user"` 文本，包括历史，避免对话重发时早先几轮的中文泄漏；
-- 英文与结构化块（`<environment_context>`、工具输出）原样保留；
-- SSE 流式响应逐块转发，不缓冲；
-- 翻译失败时回退原文，不会中断会话。
-
-```bash
-# Codex：~/.codex/config.toml
-# [model_providers.translate_proxy]
-# name = "translate proxy"
-# base_url = "http://127.0.0.1:8788/v1"
-# wire_api = "responses"
-# requires_openai_auth = true
-# model_provider = "translate_proxy"
-
-# Codex：在当前终端启动代理并跟随译文日志
-scripts/translate-proxy.sh --codex
-codex            # 另开一个终端
-
-# Claude Code
-scripts/translate-proxy.sh --claude
-ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
-```
-
-`scripts/translate-proxy.sh` 会启动代理，并把每次翻译滚动显示出来：你能看到模型
-实际收到的英文，而模型仍然看不到原文。记录写入
-`${XDG_CACHE_HOME:-~/.cache}/prompt-translate/proxy-en.log`（`0600`，只含英文）；
-设 `TRANSLATE_PROXY_LOG=0` 可关闭，或指定其它路径。加 `--no-follow` 则不跟随日志。
-
-配置项：`TRANSLATE_PROXY_LISTEN`、`TRANSLATE_PROXY_UPSTREAM`、
-`TRANSLATE_PROXY_SCRIPT`、`TRANSLATE_PROXY_TIMEOUT`、
-`TRANSLATE_PROXY_REWRITE_ALL`（默认 `1`；设 `0` 只改写最新一条用户消息）、
-`TRANSLATE_PROXY_LOG`（默认
-`${XDG_CACHE_HOME:-~/.cache}/prompt-translate/proxy-en.log`，设 `0` 关闭）、
-`TRANSLATE_PROXY_ECHO`（设 `1` 让模型复述收到的英文）、`TRANSLATE_PROXY_DEBUG`。
-
-隐私：日志只记录英文译文（`0600`），不记录原文；不需要时设 `TRANSLATE_PROXY_LOG=0`。
-
-完整设计、行为与限制见 [docs/proxy.md](docs/proxy.md)。不要将代理暴露到公网。
-
-## 9. 排障
-
-| 现象 | 处理 |
-|---|---|
-| `TRANSLATE_FAILED: no translation backend available` | 配置 API key / 各服务凭证，安装 `claude` CLI，或设置 `TRANSLATE_DEBUG=1` 查看原因 |
-| API 返回 401/403 | 检查 key 与 `ANTHROPIC_AUTH_TOKEN` 类型；部分订阅 OAuth 不能直接调 API，改用 key 或 `claude` 后端 |
-| Google 返回 403 / `PERMISSION_DENIED` | 在项目中启用 Cloud Translation API，并使用有权调用它的 API key |
-| Azure 返回 401 | 检查 `TRANSLATE_AZURE_KEY`；多服务资源还需设置 `TRANSLATE_AZURE_REGION` |
-| Amazon 返回 403 | 检查 IAM 用户是否有 `translate:TranslateText`、区域是否正确，以及服务器时钟是否准确（SigV4 允许少量偏差） |
-| API 返回 404 | 模型名不存在；用 `TRANSLATE_MODEL` 指定网关支持的模型 |
-| `jq: error while loading shared libraries` | 系统 jq 不可用；脚本会自动回退到 python3，无需处理 |
-| 英文提示词仍被翻译 | 检查是否触发了 10% 非拉丁字符阈值，或用 `--detect` 查看判定 |
-| 纯拉丁外语（德语等）未翻译 | 设 `TRANSLATE_LATIN=always` |
-| 占位符未被替换 / 命令无输出 | 确认会话已重启；若 `disableSkillShellExecution` 开启，命令无法预执行 |
-| 想看详细过程 | `TRANSLATE_DEBUG=1 translate.sh "你好"` |
-
-## 10. 测试
-
-```bash
-bash tests/test-translate.sh          # 单元/契约/安装器/mock 后端测试
-bash tests/test-adapters.sh           # OpenCode/Codex/Pi 适配器与统一安装器
-bash tests/test-translate.sh --live   # 额外调用真实后端（需要可用凭据）
-```
-
-测试覆盖：协议、语言检测矩阵、特殊字符与 heredoc、缓存键/TTL/权限、配置优先级、输入完整性、长输入分块、安装器随机分隔符与路径改写、卸载/`--purge`、跨平台（CRLF 检出、反斜杠路径拒绝、PowerShell 安装器）、本地 HTTP mock（正常/空/401/429/500/慢响应/非 JSON/质量护栏）、统计记录与汇总、自动翻译 hook、插件清单校验、代理改写（Messages/Responses 双协议、历史改写、SSE 透传、失败回退）。
-
-静态检查与 CI：
-
-```bash
-shellcheck scripts/translate.sh scripts/on-prompt-submit.sh scripts/install-target.sh install.sh tests/test-translate.sh tests/test-adapters.sh
-```
-
-CI 配置见 `.github/workflows/ci.yml`：`lint` 任务在 Ubuntu 上跑 shellcheck + 语法检查 + 插件校验；
-`test` 任务在 Ubuntu 与 macOS 上跑完整测试套件（macOS 覆盖 bash 3.2、无 `sha256sum`、LibreSSL 三条路径）；
-`windows` 任务在 Git Bash 下跑语法检查、可移植行为子集，以及 bash 与 PowerShell 两个安装器的冒烟测试。
 
 
